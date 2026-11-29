@@ -12,9 +12,9 @@ pub mod maneuvers;
 
 use self::active_brake::ActiveBrakeController;
 use self::command::{BodyCommand, ManeuverCommand};
-use self::context::{ControlContext, TrackingDivergenceState};
+use self::context::{ControlContext, DivergenceEvent, EstimateUpdate, TrackingDivergenceState};
 use self::maneuvers::{requires_vision, ManeuverManager};
-use self::output_stage::OutputStage;
+use self::output_stage::{OutputInput, OutputStage, WheelSetpoints};
 use self::params::{
     ControllerParams, BODY_VEL_CLAMP_ANGULAR, BODY_VEL_CLAMP_LINEAR, STOP_STATE_LINEAR_SPEED_LIMIT,
 };
@@ -183,28 +183,124 @@ impl BodyController {
     /// Run one control tick.
     pub fn tick(&mut self, cmd: &BodyCommand, sensors: &SensorInput) -> WheelOutput {
         let dt = self.control_context.dt;
-        // Thermal derating of the feed-forward current limits from the currents
-        // the motors actually applied (feed-forward + velocity loop).
+
+        // 1. Thermal derating of the feed-forward current limits from the
+        //    currents the motors actually applied (feed-forward + velocity loop).
         self.thermal.update(&sensors.wheel_current_applied, dt);
-        self.control_context.wheel_ff_current_limits =
+        let current_limits =
             self.thermal.ff_limits(self.control_context.params.wheel_ff_current_limit);
+        self.control_context.wheel_ff_current_limits = current_limits;
 
-        let result = self.update(cmd, sensors);
+        // 2. State estimate. When vision comes online the estimate jumps to it,
+        //    so restart the trajectory from the new estimate instead of tracking
+        //    the jump.
+        if let Some(v) = &sensors.vision {
+            self.last_vision_meas = v.meas;
+        }
+        let est = match self.control_context.update_state_estimate(
+            sensors.t_us,
+            sensors.vision.as_ref(),
+            sensors.wheel_vel,
+            sensors.imu_gyro_w,
+            sensors.imu_accel_x,
+            sensors.imu_accel_y,
+        ) {
+            Ok(est) => est,
+            Err(e) => return self.wheel_output(cmd, sensors, Err(e)),
+        };
+        self.control_context.update_yaw_rate_filter();
+        if est.vision_came_online {
+            self.control_context.reset_trajectory();
+        }
 
-        let off = cmd.maneuver == ManeuverCommand::Off;
-        let brake = !off
-            && (cmd.halt
-                || cmd.emergency_stop
-                || cmd.maneuver == ManeuverCommand::EStopBrake
-                || self.active_brake_requested());
-        let (mode, current, vel) = if off {
-            self.brake.reset();
-            (WheelMode::Off, Vector4f::zeros(), Vector4f::zeros())
-        } else if brake {
-            (WheelMode::Brake, self.brake.compute(sensors.wheel_vel, dt), Vector4f::zeros())
+        // 3. Hold the maneuver while halted (SSL HALT), recovering from a
+        //    trajectory divergence (e.g. a collision), off or e-stop braking, or
+        //    commanded into a maneuver that requires vision while vision is
+        //    inactive. The wheels are braked or off instead. Progressing the
+        //    maneuver anyway would keep advancing its trajectory clock and publish
+        //    telemetry implying motion the robot is not performing. When the hold
+        //    clears, the maneuver re-enters and replans from the estimate. The
+        //    divergence state is the previous tick's decision.
+        self.vision_hold =
+            requires_vision(&cmd.maneuver) && !self.control_context.vision_active();
+        let hold = self.vision_hold
+            || cmd.halt
+            || self.tracking_divergence_recovery_active()
+            || matches!(cmd.maneuver, ManeuverCommand::Off | ManeuverCommand::EStopBrake);
+
+        // 4. Maneuver: plan or continue the trajectory, then tracking feedback.
+        let setpoints = if hold {
+            self.maneuver_manager.reset();
+            self.control_context.reset_trajectory();
+            context::ManeuverSetpoints::zero()
         } else {
-            self.brake.reset();
-            (WheelMode::Drive, self.wheel_current_out, self.wheel_vel_out)
+            match self.maneuver_manager.tick(cmd.maneuver, &mut self.control_context) {
+                Ok(sp) => sp,
+                Err(e) => return self.wheel_output(cmd, sensors, Err(e)),
+            }
+        };
+
+        // 5. Divergence supervision: a large unexpected tracking error trips into
+        //    a braking recovery; once the wheels stop, tracking replans from the
+        //    estimate. Only the trajectory is reset: reinitializing the estimator
+        //    would drop the vision lock, and the jump when vision reseeds could
+        //    trip another divergence.
+        let divergence = self
+            .control_context
+            .update_tracking_divergence_recovery(sensors.wheel_vel);
+        if divergence == DivergenceEvent::Recovered {
+            self.control_context.reset_trajectory();
+        }
+
+        // 6. Body velocity limits: SSL STOP speed limit (after the feedback, so it
+        //    cannot overshoot to recover tracking error), then the body clamp.
+        let (body_vel, vel_clamped) =
+            clamp_body_vel(stop_state_limit(setpoints.body_vel, cmd.stop));
+        self.body_vel_out = body_vel;
+        self.body_accel_out = setpoints.body_accel;
+
+        // 7. Feed-forward output stage.
+        let wheel = self.output_stage.update(
+            &self.control_context.robot_model,
+            &OutputInput {
+                output_heading: self.control_context.output_heading(),
+                body_vel,
+                body_accel: setpoints.body_accel,
+                rate_fb_w: setpoints.rate_fb_w,
+                current_limits,
+                slip_comp: self.control_context.params.wheel_slip_comp,
+            },
+        );
+        self.wheel_vel_out = wheel.vel;
+        self.wheel_current_out = wheel.current;
+        self.wheel_torque_out = wheel.torque;
+        self.telemetry = self.snapshot_telemetry(&est, &wheel, !hold);
+
+        // 8. Wheel mode: off, active brake or drive.
+        self.wheel_output(cmd, sensors, Ok((vel_clamped, wheel.accel_limited)))
+    }
+
+    /// Select the wheel mode and setpoints. On an error the drive setpoints are
+    /// the previous tick's.
+    fn wheel_output(
+        &mut self,
+        cmd: &BodyCommand,
+        sensors: &SensorInput,
+        result: Result<(bool, bool), ControlsError>,
+    ) -> WheelOutput {
+        let (mode, current, vel) = match wheel_mode(cmd, self.active_brake_requested()) {
+            WheelMode::Off => {
+                self.brake.reset();
+                (WheelMode::Off, Vector4f::zeros(), Vector4f::zeros())
+            }
+            WheelMode::Brake => {
+                let current = self.brake.compute(sensors.wheel_vel, self.control_context.dt);
+                (WheelMode::Brake, current, Vector4f::zeros())
+            }
+            WheelMode::Drive => {
+                self.brake.reset();
+                (WheelMode::Drive, self.wheel_current_out, self.wheel_vel_out)
+            }
         };
         let (vel_clamped, accel_clamped, error) = match result {
             Ok((v, a)) => (v, a, None),
@@ -213,123 +309,26 @@ impl BodyController {
         WheelOutput { mode, vel, current, vel_clamped, accel_clamped, error }
     }
 
-    /// Estimator, maneuver and output stage update. Returns whether the body
-    /// velocity and the feed-forward acceleration were clamped.
-    fn update(
-        &mut self,
-        cmd: &BodyCommand,
-        sensors: &SensorInput,
-    ) -> Result<(bool, bool), ControlsError> {
-        if let Some(v) = &sensors.vision {
-            self.last_vision_meas = v.meas;
-        }
-        let state_prediction = self.control_context.update_state_estimate(
-            sensors.t_us,
-            sensors.vision.as_ref(),
-            sensors.wheel_vel,
-            sensors.imu_gyro_w,
-            sensors.imu_accel_x,
-            sensors.imu_accel_y,
-        )?;
-
-        // While the robot is halted (SSL HALT game state), recovering from a
-        // trajectory divergence (e.g. a collision), or commanded into a maneuver
-        // that requires vision while vision is inactive, the wheels are braked
-        // instead of following the maneuver outputs. Progressing the
-        // maneuver anyway would keep advancing its trajectory clock and publish
-        // telemetry (trajectory position/vel, commanded velocity/accel, maneuver state)
-        // implying motion the robot is not performing, which is confusing to
-        // observe. Hold the maneuver in a reset state and emit zero setpoints;
-        // when the state clears, the maneuver re-enters and replans from the
-        // current state estimate.
-        //
-        // The divergence-recovery state is read before running its state machine
-        // below, so it reflects the decision made on the previous tick.
-        self.vision_hold =
-            requires_vision(&cmd.maneuver) && !self.control_context.vision_active();
-        let hold_maneuvers = self.vision_hold
-            || cmd.halt
-            || self.control_context.tracking_divergence_state
-                == TrackingDivergenceState::Recovering
-            || cmd.maneuver == ManeuverCommand::Off
-            || cmd.maneuver == ManeuverCommand::EStopBrake;
-
-        let setpoints = if hold_maneuvers {
-            self.maneuver_manager.reset();
-            self.control_context.reset_trajectory();
-            context::ManeuverSetpoints::zero()
-        } else {
-            self.maneuver_manager.tick(cmd.maneuver, &mut self.control_context)?
-        };
-
-        // Trajectory-divergence recovery: a large unexpected tracking error (e.g.
-        // a collision) trips into a braking recovery; the controller resets only
-        // after braking finishes, then tracking replans from the fresh estimate.
-        self.control_context
-            .update_tracking_divergence_recovery(sensors.wheel_vel);
-
-        self.body_vel_out = setpoints.body_vel;
-        let rate_fb_w = setpoints.rate_fb_w;
-        self.body_accel_out = setpoints.body_accel;
-
-        // SSL stop state: clamp linear speed after control policy output so feedback
-        // loops cannot overshoot to recover trajectory error.
-        if cmd.stop {
-            let linear_speed = self.body_vel_out.xy().norm();
-            if linear_speed > STOP_STATE_LINEAR_SPEED_LIMIT {
-                let scale = STOP_STATE_LINEAR_SPEED_LIMIT / linear_speed;
-                self.body_vel_out.x *= scale;
-                self.body_vel_out.y *= scale;
-            }
-        }
-
-        // Clamp body-level velocity before converting to wheel velocity setpoints.
-        let vel_clamped_x = self
-            .body_vel_out
-            .x
-            .clamp(-BODY_VEL_CLAMP_LINEAR, BODY_VEL_CLAMP_LINEAR);
-        let vel_clamped_y = self
-            .body_vel_out
-            .y
-            .clamp(-BODY_VEL_CLAMP_LINEAR, BODY_VEL_CLAMP_LINEAR);
-        let vel_clamped_z = self
-            .body_vel_out
-            .z
-            .clamp(-BODY_VEL_CLAMP_ANGULAR, BODY_VEL_CLAMP_ANGULAR);
-        let vel_clamped = vel_clamped_x != self.body_vel_out.x
-            || vel_clamped_y != self.body_vel_out.y
-            || vel_clamped_z != self.body_vel_out.z;
-        self.body_vel_out = Vector3f::new(vel_clamped_x, vel_clamped_y, vel_clamped_z);
-
-        // Feed-forward output stage, in the local frame (heading advanced by
-        // half a period).
-        let wheel = self.output_stage.update(
-            &self.control_context.robot_model,
-            self.control_context.output_heading(),
-            self.body_vel_out,
-            self.body_accel_out,
-            rate_fb_w,
-            &self.control_context.wheel_ff_current_limits,
-            self.control_context.params.wheel_slip_comp,
-        );
-        self.wheel_vel_out = wheel.vel;
-        self.wheel_current_out = wheel.current;
-        self.wheel_torque_out = wheel.torque;
-
-        // Report vision when the buffered EKF applies the measurement. A
-        // measurement present at the horizon but too old to use is reported via
-        // `vision_old` instead of `vision_update`.
+    /// Telemetry for this tick. Vision is reported when the buffered EKF applies
+    /// the measurement; one present at the horizon but too old to use is
+    /// reported via `vision_old` instead.
+    fn snapshot_telemetry(
+        &self,
+        est: &EstimateUpdate,
+        wheel: &WheelSetpoints,
+        maneuver_active: bool,
+    ) -> ControllerTelemetry {
         let ctx = &self.control_context;
         let applied_vision = ctx.applied_vision_measurement();
         let traj_sample = ctx.trajectory.as_ref().map(|t| t.sample().0);
-        self.telemetry = ControllerTelemetry {
+        ControllerTelemetry {
             vision_update: matches!(applied_vision, Some((_, _, true))),
             vision_old: matches!(applied_vision, Some((_, _, false))),
             vision_insert_age_us: applied_vision.map(|(_, age_us, _)| age_us).unwrap_or(0),
             vision_pos: applied_vision.map(|(meas, _, _)| meas).unwrap_or(self.last_vision_meas),
             imu_input: ctx.imu_input,
-            pos_ekf: state_prediction.fixed_rows::<3>(0).into(),
-            vel_ekf_local: state_prediction.fixed_rows::<3>(3).into(),
+            pos_ekf: est.pos_ekf,
+            vel_ekf_local: est.vel_ekf_local,
             pos_est: ctx.state_estimate.fixed_rows::<3>(0).into(),
             vel_est_local: ctx.state_estimate_vel_local,
             traj_pos: traj_sample.map(|s| s.fixed_rows::<3>(0).into()).unwrap_or_default(),
@@ -337,10 +336,8 @@ impl BodyController {
             traj_accel_local: wheel.accel_local,
             vel_u: self.body_vel_out,
             accel_u_local: wheel.accel_u_local,
-            maneuver_active: !hold_maneuvers,
-        };
-
-        Ok((vel_clamped, wheel.accel_limited))
+            maneuver_active,
+        }
     }
 
     /// Per-tick telemetry from the last successful tick.
@@ -447,6 +444,48 @@ impl BodyController {
         params.seed_samples = samples.clamp(1, crate::defaults::DEFAULT_VISION_BUFF_LEN);
         est.set_vision_filter_params(params);
     }
+}
+
+/// Wheel mode for `cmd`: off for `Off`, the active brake for HALT, e-stop or
+/// when the controller requests it (`brake_requested`), else drive.
+pub fn wheel_mode(cmd: &BodyCommand, brake_requested: bool) -> WheelMode {
+    if cmd.maneuver == ManeuverCommand::Off {
+        WheelMode::Off
+    } else if cmd.halt
+        || cmd.emergency_stop
+        || cmd.maneuver == ManeuverCommand::EStopBrake
+        || brake_requested
+    {
+        WheelMode::Brake
+    } else {
+        WheelMode::Drive
+    }
+}
+
+/// SSL STOP state: limit the linear speed to `STOP_STATE_LINEAR_SPEED_LIMIT`
+/// when `stop` is set, keeping the direction.
+pub fn stop_state_limit(vel: Vector3f, stop: bool) -> Vector3f {
+    let mut vel = vel;
+    if stop {
+        let linear_speed = vel.xy().norm();
+        if linear_speed > STOP_STATE_LINEAR_SPEED_LIMIT {
+            let scale = STOP_STATE_LINEAR_SPEED_LIMIT / linear_speed;
+            vel.x *= scale;
+            vel.y *= scale;
+        }
+    }
+    vel
+}
+
+/// Clamp each axis of the body velocity to `BODY_VEL_CLAMP_*`. Returns the
+/// clamped velocity and whether any axis was clamped.
+pub fn clamp_body_vel(vel: Vector3f) -> (Vector3f, bool) {
+    let clamped = Vector3f::new(
+        vel.x.clamp(-BODY_VEL_CLAMP_LINEAR, BODY_VEL_CLAMP_LINEAR),
+        vel.y.clamp(-BODY_VEL_CLAMP_LINEAR, BODY_VEL_CLAMP_LINEAR),
+        vel.z.clamp(-BODY_VEL_CLAMP_ANGULAR, BODY_VEL_CLAMP_ANGULAR),
+    );
+    (clamped, clamped != vel)
 }
 
 fn check_std(std: &[f32]) -> Result<(), ControlsError> {

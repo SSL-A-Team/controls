@@ -41,6 +41,28 @@ impl ManeuverSetpoints {
     }
 }
 
+/// Result of [`ControlContext::update_state_estimate`].
+#[derive(Copy, Clone, Debug)]
+pub struct EstimateUpdate {
+    /// EKF state at the buffer horizon: global position.
+    pub pos_ekf: Vector3f,
+    /// EKF state at the buffer horizon: velocity in the robot's local frame.
+    pub vel_ekf_local: Vector3f,
+    /// Vision became active this tick; the estimate jumped to it.
+    pub vision_came_online: bool,
+}
+
+/// Divergence-recovery transition from [`ControlContext::update_tracking_divergence_recovery`].
+#[derive(PartialEq, Eq, Clone, Copy, Debug)]
+pub enum DivergenceEvent {
+    None,
+    /// Tracking diverged; braking starts.
+    Tripped,
+    /// The wheels stopped; recovery finished and the trajectory should restart
+    /// from the estimate.
+    Recovered,
+}
+
 /// Trajectory-divergence recovery state. A large unexpected tracking error
 /// (e.g. a collision knocks the robot off course) trips the controller into
 /// `Recovering`, where it commands an active brake until the wheels stop; only
@@ -152,9 +174,7 @@ impl ControlContext {
         self.trajectory_open_loop = false;
     }
 
-    /// Run KF vision handling, measurement construction, and state update.
-    /// Returns the EKF buffer-horizon state for telemetry: global position, then
-    /// velocity in the robot's local frame.
+    /// Run the state estimator and cache the present-time estimate.
     pub fn update_state_estimate(
         &mut self,
         t_us: u64,
@@ -163,7 +183,7 @@ impl ControlContext {
         imu_gyro_theta_meas: f32,
         imu_accel_x_meas: f32,
         imu_accel_y_meas: f32,
-    ) -> Result<Vector6f, ControlsError> {
+    ) -> Result<EstimateUpdate, ControlsError> {
         let imu = Vector3f::new(imu_accel_x_meas, imu_accel_y_meas, imu_gyro_theta_meas);
 
         let encoder_vel = self.robot_model.wheel_to_local_vel(&wheel_vel_meas);
@@ -175,10 +195,6 @@ impl ControlContext {
             vision,
         ).map_err(|_| ControlsError::SingularMatrix)?;
 
-        let mut state_prediction = Vector6f::zeros();
-        state_prediction.fixed_rows_mut::<3>(0).copy_from(&self.state_estimator.get_pos_buff());
-        state_prediction.fixed_rows_mut::<3>(3).copy_from(&self.state_estimator.get_vel_buff_local());
-
         let mut state_est = Vector6f::zeros();
         state_est.fixed_rows_mut::<3>(0).copy_from(&self.state_estimator.get_pos());
         state_est.fixed_rows_mut::<3>(3).copy_from(&self.state_estimator.get_vel());
@@ -186,18 +202,21 @@ impl ControlContext {
         self.state_estimate_vel_local = self.state_estimator.get_vel_local();
         self.imu_input = self.state_estimator.get_imu_input();
 
-        self.yaw_rate_fb += (self.state_estimate[5] - self.yaw_rate_fb) * self.yaw_rate_fb_alpha;
-
-        // When vision comes online the estimate jumps
-        // to it, so restart the trajectory from the new estimate instead of tracking
-        // the jump.
         let vision_active = self.state_estimator.vision_active();
-        if vision_active && !self.last_vision_active {
-            self.reset_trajectory();
-        }
+        let vision_came_online = vision_active && !self.last_vision_active;
         self.last_vision_active = vision_active;
 
-        Ok(state_prediction)
+        Ok(EstimateUpdate {
+            pos_ekf: self.state_estimator.get_pos_buff(),
+            vel_ekf_local: self.state_estimator.get_vel_buff_local(),
+            vision_came_online,
+        })
+    }
+
+    /// Low-pass the estimated yaw rate for the angular rate feedback
+    /// (`YAW_RATE_FB_LPF_HZ`).
+    pub fn update_yaw_rate_filter(&mut self) {
+        self.yaw_rate_fb += (self.state_estimate[5] - self.yaw_rate_fb) * self.yaw_rate_fb_alpha;
     }
 
     /// Heading used to rotate the global commanded velocity/accel into the local
@@ -212,18 +231,18 @@ impl ControlContext {
     // -----------------------------------------------------------------------
 
     /// Trajectory-divergence recovery state machine, run once per control tick
-    /// after the maneuver dispatch. Returns `true` while the controller is
-    /// recovering, signalling `BodyController` to command the active brake.
+    /// after the maneuver dispatch. While `Recovering`, `BodyController`
+    /// commands the active brake.
     ///
     /// - Normal: a large unexpected tracking error (an active trajectory whose
     ///   error exceeds `TRACKING_DIVERGENCE_THRESHOLD`, e.g. a collision knocking the
     ///   robot off course) trips into `Recovering`.
     /// - Recovering: active braking is commanded until all wheels stay below
-    ///   `RECOVERY_AT_REST_WHEEL_SPEED` for `RECOVERY_AT_REST_TICKS`, then the
-    ///   trajectory is reset (replanning from the current state estimate) and
-    ///   normal operation resumes. Uses raw encoder wheel speeds, not the KF
+    ///   `RECOVERY_AT_REST_WHEEL_SPEED` for `RECOVERY_AT_REST_TICKS`, then
+    ///   normal operation resumes and `Recovered` is returned: the caller
+    ///   resets the trajectory (replanning from the current state estimate). Uses raw encoder wheel speeds, not the KF
     ///   estimate, since divergence implies the estimate is unreliable.
-    pub fn update_tracking_divergence_recovery(&mut self, wheel_vel_meas: Vector4f) -> bool {
+    pub fn update_tracking_divergence_recovery(&mut self, wheel_vel_meas: Vector4f) -> DivergenceEvent {
         match self.tracking_divergence_state {
             TrackingDivergenceState::Normal => {
                 if self.trajectory.is_some()
@@ -234,9 +253,9 @@ impl ControlContext {
                     self.tracking_recovery_at_rest_ticks = 0;
                     #[cfg(feature = "defmt")]
                     defmt::warn!("tracking diverged (possible collision), braking");
-                    true
+                    DivergenceEvent::Tripped
                 } else {
-                    false
+                    DivergenceEvent::None
                 }
             }
             TrackingDivergenceState::Recovering => {
@@ -249,17 +268,13 @@ impl ControlContext {
                     self.tracking_recovery_at_rest_ticks = 0;
                 }
                 if self.tracking_recovery_at_rest_ticks >= TRACKING_DIVERGENCE_RECOVERY_REST_TICKS {
-                    // Only the trajectory: reinitializing the state estimator here
-                    // would drop the vision lock, and the position jump when vision
-                    // reseeds could trip another divergence.
-                    self.reset_trajectory();
                     self.tracking_divergence_state = TrackingDivergenceState::Normal;
                     self.tracking_recovery_at_rest_ticks = 0;
                     #[cfg(feature = "defmt")]
                     defmt::warn!("recovery complete, trajectory reset");
-                    false
+                    DivergenceEvent::Recovered
                 } else {
-                    true
+                    DivergenceEvent::None
                 }
             }
         }

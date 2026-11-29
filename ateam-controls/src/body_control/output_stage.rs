@@ -28,6 +28,25 @@ pub struct WheelSetpoints {
     pub accel_limited: bool,
 }
 
+/// Inputs to [`OutputStage::update`].
+#[derive(Clone, Copy, Debug)]
+pub struct OutputInput {
+    /// Heading (rad) rotating the global commands into the local frame: the
+    /// estimate advanced half a period.
+    pub output_heading: f32,
+    /// Global commanded velocity.
+    pub body_vel: Vector3f,
+    /// Global commanded acceleration.
+    pub body_accel: Vector3f,
+    /// Part of `body_vel.z` that is yaw-rate feedback; kept out of the friction
+    /// compensation input.
+    pub rate_fb_w: f32,
+    /// Per-wheel feed-forward current limits (A).
+    pub current_limits: Vector4f,
+    /// Wheel slip feed-forward ((rad/s)/A).
+    pub slip_comp: f32,
+}
+
 /// Feed-forward output stage. Runs in the robot (local) frame:
 ///
 /// 1. Friction compensation for the low-passed commanded velocity (yaw-rate
@@ -67,24 +86,15 @@ impl OutputStage {
     }
 
     /// Compute the wheel setpoints.
-    ///
-    /// * `output_heading` - heading (rad) rotating the global commands into the
-    ///   local frame; the estimate advanced half a period.
-    /// * `body_vel`, `body_accel` - global commanded velocity and acceleration.
-    /// * `rate_fb_w` - part of `body_vel.z` that is yaw-rate feedback; kept out
-    ///   of the friction compensation input.
-    /// * `current_limits` - per-wheel feed-forward current limits (A).
-    /// * `slip_comp` - wheel slip feed-forward ((rad/s)/A).
-    pub fn update(
-        &mut self,
-        model: &RobotModel,
-        output_heading: f32,
-        body_vel: Vector3f,
-        body_accel: Vector3f,
-        rate_fb_w: f32,
-        current_limits: &Vector4f,
-        slip_comp: f32,
-    ) -> WheelSetpoints {
+    pub fn update(&mut self, model: &RobotModel, input: &OutputInput) -> WheelSetpoints {
+        let OutputInput {
+            output_heading,
+            body_vel,
+            body_accel,
+            rate_fb_w,
+            current_limits,
+            slip_comp,
+        } = *input;
         let to_local = z_rotation_mat(-output_heading);
         let vel_local: Vector3f = to_local * body_vel;
         let accel_local: Vector3f = to_local * body_accel;
@@ -127,7 +137,7 @@ impl OutputStage {
             |a: &Vector3f| model.torques_to_currents(model.transform_accel2wheel_local() * a);
         let i_fric = accel_to_current(&fric_accel_local);
         let i_accel = accel_to_current(&clamped_accel_local);
-        let limits = current_limits;
+        let limits = &current_limits;
         let mut fric_scale: f32 = 1.0;
         for i in 0..4 {
             if i_fric[i].abs() > limits[i] {
