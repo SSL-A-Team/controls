@@ -5,6 +5,7 @@ use nalgebra;
 pub mod accel_trajectory;
 pub mod ctypes;
 pub mod bangbang_trajectory;
+pub mod body_control;
 pub mod defaults;
 pub mod robot_model;
 pub mod state_estimation;
