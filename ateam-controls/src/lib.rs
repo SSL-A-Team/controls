@@ -2,6 +2,7 @@
 
 use nalgebra;
 
+pub mod accel_trajectory;
 pub mod ctypes;
 pub mod bangbang_trajectory;
 pub mod defaults;
@@ -10,6 +11,7 @@ pub mod state_estimation;
 pub mod trajectory;
 pub mod pivot_trajectory;
 pub mod linear_trajectory;
+pub mod velocity_ramp;
 
 pub type Vector1f = nalgebra::Vector1<f32>;
 pub type Vector2f = nalgebra::Vector2<f32>;
