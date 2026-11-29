@@ -1,28 +1,30 @@
-//! Body motion controller: maneuvers, trajectory tracking, feed-forward output
-//! stage and supervision, independent of the robot hardware.
+//! Body motion controller calculations and types: commands, parameters,
+//! maneuver planners, trajectory tracking, the feed-forward output stage,
+//! thermal derating, the active brake and supervision checks.
+//!
+//! Nothing here owns controller state across ticks except leaf filters and
+//! planners (trajectories, estimator, output stage, thermal budget, brake),
+//! whose instances the caller holds. The caller (the robot firmware, or a
+//! simulator) owns the control context and sequences the calls each tick.
 
 pub mod active_brake;
+pub mod command;
+pub mod maneuvers;
 pub mod output_stage;
 pub mod params;
 pub mod pid;
 pub mod thermal;
-pub mod command;
-pub mod context;
-pub mod maneuvers;
+pub mod tracking;
 
-use self::active_brake::ActiveBrakeController;
 use self::command::{BodyCommand, ManeuverCommand};
-use self::context::{ControlContext, DivergenceEvent, EstimateUpdate, TrackingDivergenceState};
-use self::maneuvers::{requires_vision, ManeuverManager};
-use self::output_stage::{OutputInput, OutputStage, WheelSetpoints};
-use self::params::{
-    ControllerParams, BODY_VEL_CLAMP_ANGULAR, BODY_VEL_CLAMP_LINEAR, STOP_STATE_LINEAR_SPEED_LIMIT,
-};
-use self::thermal::WheelThermalBudget;
-use crate::robot_model::RobotPhysicalParams;
-use crate::state_estimation::VisionSample;
-use crate::trajectory::Trajectory;
+use self::params::{BODY_VEL_CLAMP_ANGULAR, BODY_VEL_CLAMP_LINEAR, STOP_STATE_LINEAR_SPEED_LIMIT};
+use crate::defaults::{DEFAULT_EKF_BUFF_LEN, DEFAULT_VISION_BUFF_LEN};
+use crate::robot_model::RobotModel;
+use crate::state_estimation::{StateEstimator, VisionSample};
 use crate::{sqrtf, ControlsError, Vector3f, Vector4f, Vector6f};
+
+/// State estimator type used by the body controller.
+pub type BodyStateEstimator = StateEstimator<DEFAULT_EKF_BUFF_LEN, DEFAULT_VISION_BUFF_LEN>;
 
 /// Sensor inputs for one control tick.
 #[derive(Clone, Copy, Debug, Default)]
@@ -72,7 +74,7 @@ pub struct WheelOutput {
     pub error: Option<ControlsError>,
 }
 
-/// Per-tick controller state for telemetry. Updated only by ticks that succeed.
+/// Per-tick controller state for telemetry.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ControllerTelemetry {
     /// The EKF applied a vision measurement at its horizon this tick.
@@ -104,346 +106,115 @@ pub struct ControllerTelemetry {
     pub maneuver_active: bool,
 }
 
-/// The body motion controller: state estimation, maneuvers and trajectory
-/// tracking, the feed-forward output stage, thermal derating and supervision
-/// (vision hold, divergence recovery, active brake). Hardware independent:
-/// call [`BodyController::tick`] every `dt` with the sensor readings and apply
-/// the returned [`WheelOutput`].
-pub struct BodyController {
-    pub control_context: ControlContext,
-    pub maneuver_manager: ManeuverManager,
-    output_stage: OutputStage,
-    thermal: WheelThermalBudget,
-    brake: ActiveBrakeController,
-    body_vel_out: Vector3f,
-    body_accel_out: Vector3f,
-    wheel_vel_out: Vector4f,
-    wheel_torque_out: Vector4f,
-    wheel_current_out: Vector4f,
-    last_vision_meas: Vector3f,
-    telemetry: ControllerTelemetry,
-    /// Commanded maneuver requires vision and vision is inactive: maneuvers are
-    /// held and the wheels active-braked.
-    vision_hold: bool,
+/// Body-frame setpoints produced by a maneuver each tick. The output stage
+/// applies friction compensation and wheel transforms.
+#[derive(Copy, Clone, Debug, Default)]
+pub struct ManeuverSetpoints {
+    pub body_vel: Vector3f,
+    pub body_accel: Vector3f,
+    /// Part of `body_vel.z` that is yaw-rate (gyro) feedback. Kept out of the
+    /// friction compensation input, where it turned gyro noise into accel jitter.
+    pub rate_fb_w: f32,
 }
 
-impl BodyController {
-    /// Controller for a tick period of `dt` seconds. The estimator runs at
-    /// `defaults::DEFAULT_CONTROL_DT_US`, which `dt` must match.
-    pub fn new(dt: f32) -> BodyController {
-        BodyController {
-            control_context: ControlContext::new(dt),
-            maneuver_manager: ManeuverManager::new(),
-            output_stage: OutputStage::new(dt),
-            thermal: WheelThermalBudget::new(),
-            brake: ActiveBrakeController::new(),
-            body_vel_out: Vector3f::zeros(),
-            body_accel_out: Vector3f::zeros(),
-            wheel_vel_out: Vector4f::zeros(),
-            wheel_torque_out: Vector4f::zeros(),
-            wheel_current_out: Vector4f::zeros(),
-            last_vision_meas: Vector3f::zeros(),
-            telemetry: ControllerTelemetry::default(),
-            vision_hold: false,
+impl ManeuverSetpoints {
+    pub fn zero() -> Self {
+        Self {
+            body_vel: Vector3f::zeros(),
+            body_accel: Vector3f::zeros(),
+            rate_fb_w: 0.0,
         }
     }
+}
 
-    /// Reset the estimator, maneuver, trajectory and output state. The thermal
-    /// budget is kept: the motors stay warm.
-    pub fn reset(&mut self) {
-        self.control_context.reset();
-        self.maneuver_manager.reset();
-        self.output_stage.reset();
-        self.body_vel_out = Vector3f::zeros();
-        self.body_accel_out = Vector3f::zeros();
-        self.wheel_vel_out = Vector4f::zeros();
-        self.wheel_torque_out = Vector4f::zeros();
-        self.wheel_current_out = Vector4f::zeros();
-        self.telemetry = ControllerTelemetry::default();
-    }
+/// State estimate after an estimator update.
+#[derive(Copy, Clone, Debug)]
+pub struct Estimate {
+    /// Present-time global [x, y, theta, vx, vy, w].
+    pub state: Vector6f,
+    /// Present-time velocity in the robot frame [vx, vy, w].
+    pub vel_local: Vector3f,
+    /// IMU input used by the estimator, bias removed: [accel_x, accel_y, gyro_w].
+    pub imu_input: Vector3f,
+    /// EKF state at the buffer horizon: global position.
+    pub pos_ekf: Vector3f,
+    /// EKF state at the buffer horizon: velocity in the robot frame.
+    pub vel_ekf_local: Vector3f,
+    pub vision_active: bool,
+}
 
-    pub fn vision_active(&self) -> bool {
-        self.control_context.vision_active()
-    }
+/// Run the state estimator for one tick with the sensor readings.
+pub fn update_estimate(
+    estimator: &mut BodyStateEstimator,
+    model: &RobotModel,
+    sensors: &SensorInput,
+) -> Result<Estimate, ControlsError> {
+    let imu = Vector3f::new(sensors.imu_accel_x, sensors.imu_accel_y, sensors.imu_gyro_w);
+    let encoder_vel = model.wheel_to_local_vel(&sensors.wheel_vel);
+    estimator
+        .tick(sensors.t_us, &imu, &encoder_vel, sensors.vision.as_ref())
+        .map_err(|_| ControlsError::SingularMatrix)?;
 
-    /// True while recovering from a trajectory divergence (e.g. a collision);
-    /// the wheels are active-braked. Reset happens automatically once the
-    /// wheels stop.
-    pub fn tracking_divergence_recovery_active(&self) -> bool {
-        self.control_context.tracking_divergence_state == TrackingDivergenceState::Recovering
-    }
+    let mut state = Vector6f::zeros();
+    state.fixed_rows_mut::<3>(0).copy_from(&estimator.get_pos());
+    state.fixed_rows_mut::<3>(3).copy_from(&estimator.get_vel());
+    Ok(Estimate {
+        state,
+        vel_local: estimator.get_vel_local(),
+        imu_input: estimator.get_imu_input(),
+        pos_ekf: estimator.get_pos_buff(),
+        vel_ekf_local: estimator.get_vel_buff_local(),
+        vision_active: estimator.vision_active(),
+    })
+}
 
-    /// True when the controller brakes instead of running the maneuver:
-    /// divergence recovery, or a vision-required maneuver is commanded while
-    /// vision is inactive.
-    pub fn active_brake_requested(&self) -> bool {
-        self.tracking_divergence_recovery_active() || self.vision_hold
-    }
+/// EKF process noise std [pos_linear (m), pos_angular (rad), vel_linear (m/s)].
+pub fn ekf_process_std(estimator: &BodyStateEstimator) -> [f32; 3] {
+    let q = estimator.ekf.get_params().q;
+    [sqrtf(q[(0, 0)]), sqrtf(q[(2, 2)]), sqrtf(q[(3, 3)])]
+}
 
-    /// Run one control tick.
-    pub fn tick(&mut self, cmd: &BodyCommand, sensors: &SensorInput) -> WheelOutput {
-        let dt = self.control_context.dt;
+/// Set the EKF process noise std (see [`ekf_process_std`]); restarts the
+/// estimator. Rejects negative or non-finite values unchanged.
+pub fn set_ekf_process_std(estimator: &mut BodyStateEstimator, std: [f32; 3]) -> Result<(), ControlsError> {
+    check_std(&std)?;
+    let [pos_lin, pos_ang, vel_lin] = std.map(|s| s * s);
+    let mut p = estimator.ekf.get_params();
+    p.q = crate::Matrix5f::from_diagonal(&crate::Vector5f::from([
+        pos_lin, pos_lin, pos_ang, vel_lin, vel_lin,
+    ]));
+    estimator.set_ekf_params(p);
+    Ok(())
+}
 
-        // 1. Thermal derating of the feed-forward current limits from the
-        //    currents the motors actually applied (feed-forward + velocity loop).
-        self.thermal.update(&sensors.wheel_current_applied, dt);
-        let current_limits =
-            self.thermal.ff_limits(self.control_context.params.wheel_ff_current_limit);
-        self.control_context.wheel_ff_current_limits = current_limits;
+/// EKF vision measurement std [linear (m), angular (rad)].
+pub fn ekf_measurement_std(estimator: &BodyStateEstimator) -> [f32; 2] {
+    let r = estimator.ekf.get_params().r;
+    [sqrtf(r[(0, 0)]), sqrtf(r[(2, 2)])]
+}
 
-        // 2. State estimate. When vision comes online the estimate jumps to it,
-        //    so restart the trajectory from the new estimate instead of tracking
-        //    the jump.
-        if let Some(v) = &sensors.vision {
-            self.last_vision_meas = v.meas;
-        }
-        let est = match self.control_context.update_state_estimate(
-            sensors.t_us,
-            sensors.vision.as_ref(),
-            sensors.wheel_vel,
-            sensors.imu_gyro_w,
-            sensors.imu_accel_x,
-            sensors.imu_accel_y,
-        ) {
-            Ok(est) => est,
-            Err(e) => return self.wheel_output(cmd, sensors, Err(e)),
-        };
-        self.control_context.update_yaw_rate_filter();
-        if est.vision_came_online {
-            self.control_context.reset_trajectory();
-        }
+/// Set the EKF vision measurement std (see [`ekf_measurement_std`]); restarts
+/// the estimator. Rejects negative or non-finite values unchanged.
+pub fn set_ekf_measurement_std(estimator: &mut BodyStateEstimator, std: [f32; 2]) -> Result<(), ControlsError> {
+    check_std(&std)?;
+    let [lin, ang] = std.map(|s| s * s);
+    let mut p = estimator.ekf.get_params();
+    p.r = crate::Matrix3f::from_diagonal(&Vector3f::new(lin, lin, ang));
+    estimator.set_ekf_params(p);
+    Ok(())
+}
 
-        // 3. Hold the maneuver while halted (SSL HALT), recovering from a
-        //    trajectory divergence (e.g. a collision), off or e-stop braking, or
-        //    commanded into a maneuver that requires vision while vision is
-        //    inactive. The wheels are braked or off instead. Progressing the
-        //    maneuver anyway would keep advancing its trajectory clock and publish
-        //    telemetry implying motion the robot is not performing. When the hold
-        //    clears, the maneuver re-enters and replans from the estimate. The
-        //    divergence state is the previous tick's decision.
-        self.vision_hold =
-            requires_vision(&cmd.maneuver) && !self.control_context.vision_active();
-        let hold = self.vision_hold
-            || cmd.halt
-            || self.tracking_divergence_recovery_active()
-            || matches!(cmd.maneuver, ManeuverCommand::Off | ManeuverCommand::EStopBrake);
+/// Consecutive stable vision samples required to seed the estimator.
+pub fn vision_seed_samples(estimator: &BodyStateEstimator) -> usize {
+    estimator.vision_filter.get_params().seed_samples
+}
 
-        // 4. Maneuver: plan or continue the trajectory, then tracking feedback.
-        let setpoints = if hold {
-            self.maneuver_manager.reset();
-            self.control_context.reset_trajectory();
-            context::ManeuverSetpoints::zero()
-        } else {
-            match self.maneuver_manager.tick(cmd.maneuver, &mut self.control_context) {
-                Ok(sp) => sp,
-                Err(e) => return self.wheel_output(cmd, sensors, Err(e)),
-            }
-        };
-
-        // 5. Divergence supervision: a large unexpected tracking error trips into
-        //    a braking recovery; once the wheels stop, tracking replans from the
-        //    estimate. Only the trajectory is reset: reinitializing the estimator
-        //    would drop the vision lock, and the jump when vision reseeds could
-        //    trip another divergence.
-        let divergence = self
-            .control_context
-            .update_tracking_divergence_recovery(sensors.wheel_vel);
-        if divergence == DivergenceEvent::Recovered {
-            self.control_context.reset_trajectory();
-        }
-
-        // 6. Body velocity limits: SSL STOP speed limit (after the feedback, so it
-        //    cannot overshoot to recover tracking error), then the body clamp.
-        let (body_vel, vel_clamped) =
-            clamp_body_vel(stop_state_limit(setpoints.body_vel, cmd.stop));
-        self.body_vel_out = body_vel;
-        self.body_accel_out = setpoints.body_accel;
-
-        // 7. Feed-forward output stage.
-        let wheel = self.output_stage.update(
-            &self.control_context.robot_model,
-            &OutputInput {
-                output_heading: self.control_context.output_heading(),
-                body_vel,
-                body_accel: setpoints.body_accel,
-                rate_fb_w: setpoints.rate_fb_w,
-                current_limits,
-                slip_comp: self.control_context.params.wheel_slip_comp,
-            },
-        );
-        self.wheel_vel_out = wheel.vel;
-        self.wheel_current_out = wheel.current;
-        self.wheel_torque_out = wheel.torque;
-        self.telemetry = self.snapshot_telemetry(&est, &wheel, !hold);
-
-        // 8. Wheel mode: off, active brake or drive.
-        self.wheel_output(cmd, sensors, Ok((vel_clamped, wheel.accel_limited)))
-    }
-
-    /// Select the wheel mode and setpoints. On an error the drive setpoints are
-    /// the previous tick's.
-    fn wheel_output(
-        &mut self,
-        cmd: &BodyCommand,
-        sensors: &SensorInput,
-        result: Result<(bool, bool), ControlsError>,
-    ) -> WheelOutput {
-        let (mode, current, vel) = match wheel_mode(cmd, self.active_brake_requested()) {
-            WheelMode::Off => {
-                self.brake.reset();
-                (WheelMode::Off, Vector4f::zeros(), Vector4f::zeros())
-            }
-            WheelMode::Brake => {
-                let current = self.brake.compute(sensors.wheel_vel, self.control_context.dt);
-                (WheelMode::Brake, current, Vector4f::zeros())
-            }
-            WheelMode::Drive => {
-                self.brake.reset();
-                (WheelMode::Drive, self.wheel_current_out, self.wheel_vel_out)
-            }
-        };
-        let (vel_clamped, accel_clamped, error) = match result {
-            Ok((v, a)) => (v, a, None),
-            Err(e) => (false, false, Some(e)),
-        };
-        WheelOutput { mode, vel, current, vel_clamped, accel_clamped, error }
-    }
-
-    /// Telemetry for this tick. Vision is reported when the buffered EKF applies
-    /// the measurement; one present at the horizon but too old to use is
-    /// reported via `vision_old` instead.
-    fn snapshot_telemetry(
-        &self,
-        est: &EstimateUpdate,
-        wheel: &WheelSetpoints,
-        maneuver_active: bool,
-    ) -> ControllerTelemetry {
-        let ctx = &self.control_context;
-        let applied_vision = ctx.applied_vision_measurement();
-        let traj_sample = ctx.trajectory.as_ref().map(|t| t.sample().0);
-        ControllerTelemetry {
-            vision_update: matches!(applied_vision, Some((_, _, true))),
-            vision_old: matches!(applied_vision, Some((_, _, false))),
-            vision_insert_age_us: applied_vision.map(|(_, age_us, _)| age_us).unwrap_or(0),
-            vision_pos: applied_vision.map(|(meas, _, _)| meas).unwrap_or(self.last_vision_meas),
-            imu_input: ctx.imu_input,
-            pos_ekf: est.pos_ekf,
-            vel_ekf_local: est.vel_ekf_local,
-            pos_est: ctx.state_estimate.fixed_rows::<3>(0).into(),
-            vel_est_local: ctx.state_estimate_vel_local,
-            traj_pos: traj_sample.map(|s| s.fixed_rows::<3>(0).into()).unwrap_or_default(),
-            traj_vel: traj_sample.map(|s| s.fixed_rows::<3>(3).into()).unwrap_or_default(),
-            traj_accel_local: wheel.accel_local,
-            vel_u: self.body_vel_out,
-            accel_u_local: wheel.accel_u_local,
-            maneuver_active,
-        }
-    }
-
-    /// Per-tick telemetry from the last successful tick.
-    pub fn telemetry(&self) -> &ControllerTelemetry {
-        &self.telemetry
-    }
-
-    /// Present-time state estimate: global [x, y, theta, vx, vy, w].
-    pub fn state_estimate(&self) -> Vector6f {
-        self.control_context.state_estimate
-    }
-
-    /// Present-time velocity estimate in the robot frame [vx, vy, w].
-    pub fn state_estimate_vel_local(&self) -> Vector3f {
-        self.control_context.state_estimate_vel_local
-    }
-
-    /// Commanded (clamped) global body velocity of the last tick.
-    pub fn body_vel_out(&self) -> Vector3f {
-        self.body_vel_out
-    }
-
-    /// Wheel torques (N*m) of the maneuver's current feed-forward.
-    pub fn wheel_torques(&self) -> Vector4f {
-        self.wheel_torque_out
-    }
-
-    /// Fraction of each wheel's thermal budget in use.
-    pub fn thermal_used_fraction(&self) -> Vector4f {
-        self.thermal.used_fraction()
-    }
-
-    // -----------------------------------------------------------------------
-    // Parameters. Setters validate and return `InvalidInput` without changing
-    // anything on bad values. Call `reset()` after changing parameters.
-    // -----------------------------------------------------------------------
-
-    pub fn params(&self) -> ControllerParams {
-        self.control_context.params
-    }
-
-    pub fn set_params(&mut self, params: ControllerParams) -> Result<(), ControlsError> {
-        params.validate()?;
-        self.control_context.params = params;
-        Ok(())
-    }
-
-    pub fn physical_params(&self) -> RobotPhysicalParams {
-        self.control_context.robot_model.get_params()
-    }
-
-    pub fn set_physical_params(&mut self, params: RobotPhysicalParams) -> Result<(), ControlsError> {
-        self.control_context.robot_model.update_params(params)
-    }
-
-    /// EKF process noise std [pos_linear (m), pos_angular (rad), vel_linear (m/s)].
-    pub fn ekf_process_std(&self) -> [f32; 3] {
-        let q = self.control_context.state_estimator.ekf.get_params().q;
-        [sqrtf(q[(0, 0)]), sqrtf(q[(2, 2)]), sqrtf(q[(3, 3)])]
-    }
-
-    /// Set the EKF process noise std (see [`Self::ekf_process_std`]). Restarts
-    /// the state estimator.
-    pub fn set_ekf_process_std(&mut self, std: [f32; 3]) -> Result<(), ControlsError> {
-        check_std(&std)?;
-        let [pos_lin, pos_ang, vel_lin] = std.map(|s| s * s);
-        let mut p = self.control_context.state_estimator.ekf.get_params();
-        p.q = crate::Matrix5f::from_diagonal(&crate::Vector5f::from([
-            pos_lin, pos_lin, pos_ang, vel_lin, vel_lin,
-        ]));
-        self.control_context.state_estimator.set_ekf_params(p);
-        self.control_context.reset();
-        Ok(())
-    }
-
-    /// EKF vision measurement std [linear (m), angular (rad)].
-    pub fn ekf_measurement_std(&self) -> [f32; 2] {
-        let r = self.control_context.state_estimator.ekf.get_params().r;
-        [sqrtf(r[(0, 0)]), sqrtf(r[(2, 2)])]
-    }
-
-    /// Set the EKF vision measurement std (see [`Self::ekf_measurement_std`]).
-    /// Restarts the state estimator.
-    pub fn set_ekf_measurement_std(&mut self, std: [f32; 2]) -> Result<(), ControlsError> {
-        check_std(&std)?;
-        let [lin, ang] = std.map(|s| s * s);
-        let mut p = self.control_context.state_estimator.ekf.get_params();
-        p.r = crate::Matrix3f::from_diagonal(&Vector3f::new(lin, lin, ang));
-        self.control_context.state_estimator.set_ekf_params(p);
-        self.control_context.reset();
-        Ok(())
-    }
-
-    /// Consecutive stable vision samples required to seed the estimator.
-    pub fn vision_seed_samples(&self) -> usize {
-        self.control_context.state_estimator.vision_filter.get_params().seed_samples
-    }
-
-    /// Set the vision seed sample count, clamped to the vision buffer length.
-    /// Takes effect on the next vision reseed.
-    pub fn set_vision_seed_samples(&mut self, samples: usize) {
-        let est = &mut self.control_context.state_estimator;
-        let mut params = est.vision_filter.get_params();
-        params.seed_samples = samples.clamp(1, crate::defaults::DEFAULT_VISION_BUFF_LEN);
-        est.set_vision_filter_params(params);
-    }
+/// Set the vision seed sample count, clamped to the vision buffer length.
+/// Takes effect on the next vision reseed.
+pub fn set_vision_seed_samples(estimator: &mut BodyStateEstimator, samples: usize) {
+    let mut params = estimator.vision_filter.get_params();
+    params.seed_samples = samples.clamp(1, DEFAULT_VISION_BUFF_LEN);
+    estimator.set_vision_filter_params(params);
 }
 
 /// Wheel mode for `cmd`: off for `Off`, the active brake for HALT, e-stop or

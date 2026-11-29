@@ -13,31 +13,25 @@ The shared code is written primarily in Rust with C interface bindings.
 
 ## Body controller
 
-`ateam_controls::body_control::BodyController` is the complete robot motion
-controller run by the control-board firmware: buffered-EKF state estimation,
-maneuvers (position, velocity, acceleration, pivot, line), trajectory tracking
-feedback, the feed-forward output stage (friction, efficiency, current budget,
-slip compensation), wheel thermal derating, and supervision (vision hold,
-divergence recovery, active brake). It is hardware independent, so the same
-code runs on a host for simulation and tests.
+`ateam_controls::body_control` holds the calculations and types of the robot
+body motion controller; it does not own a controller. The caller (the
+control-board firmware's `robot-motion` crate, or a simulator) holds the
+control context and runs the per-tick sequence.
 
-Each control period (1 ms), call `tick(&BodyCommand, &SensorInput)` with the
-command and the sensor readings, and apply the returned `WheelOutput`:
+* `command`, `params`: command and parameter types, defaults and validation.
+* `maneuvers`: trajectory planners per maneuver, limit defaults, capability
+  aware acceleration limits, the heading-target lag.
+* `tracking`: position feedback + feed-forward, trajectory advance, feed-forward
+  acceleration lookahead, divergence and reset tests.
+* `output_stage`: friction and efficiency feed-forward, friction-first current
+  budget, slope limit, slip compensation, feasible acceleration.
+* `thermal`, `active_brake`: wheel I2T derating and the encoder-only brake.
+* `update_estimate`, `wheel_mode`, `stop_state_limit`, `clamp_body_vel`, and the
+  `SensorInput` / `WheelOutput` / `ControllerTelemetry` types.
 
-* `WheelMode::Drive`: wheel velocity setpoints plus current feed-forward.
-* `WheelMode::Brake`: current only, with the wheel velocity loop off.
-* `WheelMode::Off`: motors off.
-
-The robot clock (`SensorInput::t_us`) must advance by the period every tick.
-Vision samples carry their capture time on the vision host's clock.
-
-Parameters (`ControllerParams`, `RobotPhysicalParams`, EKF noise) have
-validating setters. See `ateam-controls/tests/body_controller_sim.rs` for a
-closed-loop host simulation. C and C++ users get the same API through
-`ateam_controls_body_controller_*` in `ateam_controls.h`.
-
-The firmware only converts radio packets to `BodyCommand`, fills `SensorInput`,
-drives the motors and packs telemetry (`control-board/src/motion`).
+Leaf components that are inherently stateful (trajectories, the state
+estimator, the output stage filters, the thermal budget, the brake) are types
+here; their instances live in the caller's control context.
 
 ## Dependencies
 

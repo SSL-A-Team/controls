@@ -7,7 +7,6 @@ add_executable(
   test_robot_model.cpp
   test_pivot_trajectory.cpp
   test_linear_trajectory.cpp
-  test_body_controller.cpp
 )
 target_link_libraries(
   cpp_tests
