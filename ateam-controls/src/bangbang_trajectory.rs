@@ -119,6 +119,17 @@ impl BangBangTraj3D {
         self.z.time_shift(dt);
     }
 
+    /// Replan only the angular (theta) component from the trajectory's current
+    /// angular state toward `theta_target` (shortest angular path), keeping X/Y.
+    /// If the solver finds no solution (e.g. float rounding at a velocity-limit
+    /// edge), the current angular profile is kept.
+    pub fn replan_angular(&mut self, theta_target: f32, max_vel_angular: f32, max_accel_angular: f32) {
+        let theta_target = self.state[2] + wrap_angle(theta_target - self.state[2]);
+        if let Ok(z) = solve_1d_pos(self.state[2], self.state[5], theta_target, max_vel_angular, max_accel_angular) {
+            self.z = z;
+        }
+    }
+
     pub fn end_time(&self) -> f32 {
         self.x.t4.max(self.y.t4).max(self.z.t4)
     }
@@ -699,5 +710,23 @@ mod tests {
                     "theta < -π: start={} target={} t={} theta={}", start, target_theta, t, theta);
             }
         }
+    }
+
+    #[test]
+    fn replan_angular_every_tick_with_shrinking_vel_limit_reaches_target() {
+        // Angular profile re-solved every tick while the velocity limit drops with a
+        // growing linear speed (centripetal limit), as in position moves.
+        let dt = 0.001;
+        let max_accel = 10.0 * PI;
+        let target = 1.0;
+        let mut traj = BangBangTraj3D::from_target_pos(Vector6f::zeros(), Vector3f::new(0.0, 0.0, target), TrajectoryParams::default()).unwrap();
+        for k in 0..2000 {
+            let v_xy = 0.5 + 2.0 * k as f32 * dt;
+            traj.replan_angular(target, (4.0 / v_xy).min(5.0 * PI), max_accel);
+            traj.tick(dt);
+        }
+        let state = traj.sample().0;
+        assert!(fabsf(state[2] - target) < 1e-3, "theta {}", state[2]);
+        assert!(fabsf(state[5]) < 1e-3, "w {}", state[5]);
     }
 }
