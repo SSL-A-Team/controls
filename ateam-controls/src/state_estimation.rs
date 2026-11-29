@@ -8,7 +8,7 @@ use crate::defaults::{
 };
 
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct VisionSample {
     /// x_m, y_m, w_rad
     pub meas: SVector<f32, 3>,
@@ -132,6 +132,30 @@ impl<const L: usize> BufferedEKF<L> {
         init_pos: SVector<f32, 3>,
         init_vel: SVector<f32, 3>,
     ) -> Self {
+        let mut estimator = BufferedEKF {
+            params,
+            buff: [StateFrame::default(); L],
+            idx_ekf: 0,
+            idx_reck: 0,
+            ekf_delay_frames: 0,
+            dt_s: 0.0,
+            x_ekf: SMatrix::zeros(),
+            p_ekf: SMatrix::zeros(),
+            h: SMatrix::<f32, EKF_MEAS_LEN, EKF_STATE_LEN>::identity(),
+            corr_gain: 0.0,
+        };
+        estimator.set_params(params);
+        estimator.init(init_pos, init_vel);
+        
+        estimator
+    }
+
+    /// Replace the parameters in place and reinitialize at the origin.
+    ///
+    /// # Panics
+    ///
+    /// Under the same conditions as [`Self::new`].
+    pub fn set_params(&mut self, params: BufferedEKFParams) {
         assert!(params.ekf_delay_us % params.dt_us == 0, "EKF delay in microseconds must be a multiple of update period in microseconds");
         assert!(params.corr_coef > 0., "Correction coefficient must be greater than 0");
         // The buffer needs to have at least one frame in between the current
@@ -139,24 +163,11 @@ impl<const L: usize> BufferedEKF<L> {
         // reckon_predict() step
         let ekf_delay_frames = (params.ekf_delay_us / params.dt_us) as usize;
         assert!(ekf_delay_frames < (L - 1), "The specified buffer size is too small for the specified EKF delay");
-        let dt_s = (params.dt_us as f32) * 1e-6;
-        let h = SMatrix::<f32, EKF_MEAS_LEN, EKF_STATE_LEN>::identity();
-        let corr_gain = (params.dt_us as f32) / ((params.ekf_delay_us as f32) * params.corr_coef);
-        let mut estimator = BufferedEKF {
-            params,
-            buff: [StateFrame::default(); L],
-            idx_ekf: 0,
-            idx_reck: 0,
-            ekf_delay_frames,
-            dt_s,
-            x_ekf: SMatrix::zeros(),
-            p_ekf: SMatrix::zeros(),
-            h,
-            corr_gain,
-        };
-        estimator.init(init_pos, init_vel);
-        
-        estimator
+        self.params = params;
+        self.ekf_delay_frames = ekf_delay_frames;
+        self.dt_s = (params.dt_us as f32) * 1e-6;
+        self.corr_gain = (params.dt_us as f32) / ((params.ekf_delay_us as f32) * params.corr_coef);
+        self.init(SVector::zeros(), SVector::zeros());
     }
 
     pub fn init(
@@ -1110,6 +1121,23 @@ impl<const L: usize, const K: usize> StateEstimator<L, K> {
     /// learned accelerometer bias is removed: [acc_x_mps2, acc_y_mps2, gyro_w_radps].
     pub fn get_imu_input(&self) -> SVector<f32, EKF_INPUT_LEN> {
         self.imu_input
+    }
+
+    /// Replace the EKF parameters in place and restart the estimator (EKF,
+    /// vision filter, odometer and learned accelerometer bias) at the origin.
+    pub fn set_ekf_params(&mut self, params: BufferedEKFParams) {
+        assert!(params.ekf_delay_us as u64 >= self.vision_filter.params.max_age_acceptance_us, "EKF buffer should be larger than the maximum acceptable vision sample age in the vision filter");
+        self.ekf.set_params(params);
+        self.vision_filter = VisionFilter::new(self.vision_filter.get_params());
+        self.odometer = Odometer::new(self.odometer.get_params());
+        self.accel_bias = SVector::zeros();
+        self.imu_input = SVector::zeros();
+    }
+
+    /// Replace the vision filter parameters; restarts the vision filter.
+    pub fn set_vision_filter_params(&mut self, params: VisionFilterParams) {
+        assert!(self.ekf.params.ekf_delay_us as u64 >= params.max_age_acceptance_us, "EKF buffer should be larger than the maximum acceptable vision sample age in the vision filter");
+        self.vision_filter = VisionFilter::new(params);
     }
 
     pub fn init(

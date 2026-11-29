@@ -118,6 +118,17 @@ impl RobotModel {
         &mut self,
         params: RobotPhysicalParams,
     ) -> Result<(), ControlsError> {
+        // Checked before the pseudo-inverse: its SVD never converges on NaN input.
+        let positive = |x: f32| x.is_finite() && x > 0.0;
+        if !(params.alpha_rad.is_finite()
+            && params.beta_rad.is_finite()
+            && positive(params.l_m)
+            && positive(params.r_m)
+            && positive(params.mass_kg)
+            && positive(params.iz_kgm2))
+        {
+            return Err(ControlsError::InvalidInput);
+        }
         // Each column is D_i stacked ontop of the distance from wheel to robot
         // center. D_i is the 2D unit vector in the robot's CF that points in each
         // wheel's positive direction (starting from the wheel center). Order
@@ -595,8 +606,26 @@ mod tests {
         let mut model = test_model();
         let mut params = test_params();
         params.mass_kg = 0.0;
-        assert_eq!(model.update_params(params).err(), Some(ControlsError::SingularMatrix));
+        assert_eq!(model.update_params(params).err(), Some(ControlsError::InvalidInput));
         // Model is left unchanged on error
         assert_eq!(model.get_params().mass_kg, test_params().mass_kg);
+    }
+
+    #[test]
+    fn update_params_rejects_non_finite_geometry() {
+        // NaN geometry used to hang in the pseudo-inverse's SVD.
+        let mut model = test_model();
+        for set in [
+            |p: &mut RobotPhysicalParams| p.alpha_rad = f32::NAN,
+            |p: &mut RobotPhysicalParams| p.beta_rad = f32::INFINITY,
+            |p: &mut RobotPhysicalParams| p.l_m = f32::NAN,
+            |p: &mut RobotPhysicalParams| p.r_m = 0.0,
+            |p: &mut RobotPhysicalParams| p.iz_kgm2 = -1.0,
+        ] {
+            let mut params = test_params();
+            set(&mut params);
+            assert_eq!(model.update_params(params).err(), Some(ControlsError::InvalidInput));
+        }
+        assert_eq!(model.get_params().l_m, test_params().l_m);
     }
 }
