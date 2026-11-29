@@ -11,6 +11,34 @@ The shared code is written primarily in Rust with C interface bindings.
 * **analysis** — Robot calibration routines and ROS motion test scripts
 * **cpp_tests** — Tests for the C-compatible bindings
 
+## Body controller
+
+`ateam_controls::body_control::BodyController` is the complete robot motion
+controller run by the control-board firmware: buffered-EKF state estimation,
+maneuvers (position, velocity, acceleration, pivot, line), trajectory tracking
+feedback, the feed-forward output stage (friction, efficiency, current budget,
+slip compensation), wheel thermal derating, and supervision (vision hold,
+divergence recovery, active brake). It is hardware independent, so the same
+code runs on a host for simulation and tests.
+
+Each control period (1 ms), call `tick(&BodyCommand, &SensorInput)` with the
+command and the sensor readings, and apply the returned `WheelOutput`:
+
+* `WheelMode::Drive`: wheel velocity setpoints plus current feed-forward.
+* `WheelMode::Brake`: current only, with the wheel velocity loop off.
+* `WheelMode::Off`: motors off.
+
+The robot clock (`SensorInput::t_us`) must advance by the period every tick.
+Vision samples carry their capture time on the vision host's clock.
+
+Parameters (`ControllerParams`, `RobotPhysicalParams`, EKF noise) have
+validating setters. See `ateam-controls/tests/body_controller_sim.rs` for a
+closed-loop host simulation. C and C++ users get the same API through
+`ateam_controls_body_controller_*` in `ateam_controls.h`.
+
+The firmware only converts radio packets to `BodyCommand`, fills `SensorInput`,
+drives the motors and packs telemetry (`control-board/src/motion`).
+
 ## Dependencies
 
 ### For Rust users

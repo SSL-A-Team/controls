@@ -345,6 +345,228 @@ int32_t ateam_controls_linear_traj_accel_at(
 void ateam_controls_linear_traj_tick(LinearTrajectory_t* traj, float dt);
 void ateam_controls_linear_traj_sample(LinearTrajectory_t traj, Vector6C_t* state_out, Vector3C_t* accel_out);
 
+// ============================================================================
+// Body Controller
+//
+// The full robot body controller as run on the control board: state
+// estimation, maneuvers, trajectory tracking, the feed-forward output stage,
+// thermal derating and supervision. Call ateam_controls_body_controller_tick()
+// every control period with the sensor readings and apply the wheel output.
+// For command limits, zero selects the default.
+// ============================================================================
+
+typedef struct LinearPositionFeedback {
+    float k;            // 1/s
+    float max;          // m/s
+    float anti_jitter;  // m
+} LinearPositionFeedback_t;
+
+typedef struct AngularPositionFeedback {
+    float k;            // 1/s
+    float max;          // rad/s
+    float anti_jitter;  // rad
+    float k_vel;
+} AngularPositionFeedback_t;
+
+typedef struct WheelVelocityLoop {
+    float kp;           // mA/(rad/s)
+    float ki;           // mA/rad
+    float anti_jitter;  // rad/s
+    float max_current;  // A
+} WheelVelocityLoop_t;
+
+typedef struct DivergenceThresholds {
+    float pos_linear;   // m
+    float pos_angular;  // rad
+    float vel_linear;   // m/s
+    float vel_angular;  // rad/s
+} DivergenceThresholds_t;
+
+typedef struct ControllerParams {
+    LinearPositionFeedback_t pos_fb_linear;
+    AngularPositionFeedback_t pos_fb_angular;
+    WheelVelocityLoop_t wheel_vel_loop;
+    float wheel_ff_current_limit;  // A
+    float wheel_slip_comp;         // (rad/s)/A
+    DivergenceThresholds_t divergence;
+} ControllerParams_t;
+
+typedef struct PositionCommandC {
+    float x;
+    float y;
+    float theta;
+    float max_vel_linear;
+    float max_vel_angular;
+    float max_accel_linear;
+    float max_accel_angular;
+} PositionCommandC_t;
+
+typedef struct VelocityCommandC {
+    float x;
+    float y;
+    float w;
+    float max_accel_linear;
+    float max_accel_angular;
+} VelocityCommandC_t;
+
+typedef struct AccelerationCommandC {
+    float x;
+    float y;
+    float w;
+} AccelerationCommandC_t;
+
+typedef struct PivotLimitsC {
+    float max_vel_angular;
+    float max_accel_angular;
+    float orbit_radius;
+    float inset_angle;
+    PivotDirection_t direction;
+    bool compute_inset_angle;
+} PivotLimitsC_t;
+
+typedef struct HeadingPivotCommandC {
+    float theta;
+    PivotLimitsC_t limits;
+} HeadingPivotCommandC_t;
+
+typedef struct PointPivotCommandC {
+    float target_x;
+    float target_y;
+    PivotLimitsC_t limits;
+} PointPivotCommandC_t;
+
+typedef struct LineSpecC {
+    float start_x;
+    float start_y;
+    float dir_x;
+    float dir_y;
+    float line_velocity;
+    float max_vel_colinear;
+    float max_vel_perp;
+    float max_vel_angular;
+    float max_accel_colinear;
+    float max_accel_perp;
+    float max_accel_angular;
+    float colinear_start_thresh;
+} LineSpecC_t;
+
+typedef struct HeadingLineCommandC {
+    LineSpecC_t line;
+    float theta;
+} HeadingLineCommandC_t;
+
+typedef struct PointLineCommandC {
+    LineSpecC_t line;
+    float target_x;
+    float target_y;
+} PointLineCommandC_t;
+
+#define ATEAM_CONTROLS_MANEUVER_OFF                     0
+#define ATEAM_CONTROLS_MANEUVER_ESTOP_BRAKE             1
+#define ATEAM_CONTROLS_MANEUVER_GLOBAL_POSITION         2   // position
+#define ATEAM_CONTROLS_MANEUVER_GLOBAL_VELOCITY         3   // velocity
+#define ATEAM_CONTROLS_MANEUVER_LOCAL_VELOCITY          4   // velocity
+#define ATEAM_CONTROLS_MANEUVER_GLOBAL_ACCEL            5   // accel
+#define ATEAM_CONTROLS_MANEUVER_LOCAL_ACCEL             6   // accel
+#define ATEAM_CONTROLS_MANEUVER_GLOBAL_ACCEL_OPEN_LOOP  7   // accel
+#define ATEAM_CONTROLS_MANEUVER_LOCAL_ACCEL_OPEN_LOOP   8   // accel
+#define ATEAM_CONTROLS_MANEUVER_HEADING_PIVOT           9   // heading_pivot
+#define ATEAM_CONTROLS_MANEUVER_POINT_PIVOT            10   // point_pivot
+#define ATEAM_CONTROLS_MANEUVER_HEADING_LINE           11   // heading_line
+#define ATEAM_CONTROLS_MANEUVER_POINT_LINE             12   // point_line
+
+typedef struct BodyCommandC {
+    int32_t maneuver_type;  // ATEAM_CONTROLS_MANEUVER_*, selects the union member
+    union {
+        PositionCommandC_t position;
+        VelocityCommandC_t velocity;
+        AccelerationCommandC_t accel;
+        HeadingPivotCommandC_t heading_pivot;
+        PointPivotCommandC_t point_pivot;
+        HeadingLineCommandC_t heading_line;
+        PointLineCommandC_t point_line;
+    } maneuver;
+    bool halt;            // SSL HALT: hold the maneuver, active brake
+    bool stop;            // SSL STOP: limit linear speed
+    bool emergency_stop;  // active brake
+} BodyCommandC_t;
+
+typedef struct SensorInputC {
+    uint64_t t_us;                      // robot clock, advances by dt every tick
+    bool vision_valid;                  // a new vision measurement arrived this tick
+    Vector3C_t vision_pos;              // x, y (m), theta (rad)
+    uint64_t vision_t_capture_host_us;  // capture time on the vision host clock
+    Vector4C_t wheel_vel;               // rad/s, FL, BL, BR, FR
+    Vector4C_t wheel_current_applied;   // A, for the thermal budget
+    float imu_gyro_w;                   // rad/s
+    float imu_accel_x;                  // m/s^2, robot frame
+    float imu_accel_y;
+} SensorInputC_t;
+
+#define ATEAM_CONTROLS_WHEEL_MODE_OFF    0  // coast, setpoints are zero
+#define ATEAM_CONTROLS_WHEEL_MODE_BRAKE  1  // current only, velocity loop off
+#define ATEAM_CONTROLS_WHEEL_MODE_DRIVE  2  // velocity setpoint + current feed-forward
+
+typedef struct WheelOutputC {
+    int32_t mode;          // ATEAM_CONTROLS_WHEEL_MODE_*
+    Vector4C_t vel;        // wheel velocity setpoint (rad/s)
+    Vector4C_t current;    // wheel current feed-forward (A)
+    bool vel_clamped;
+    bool accel_clamped;
+    int32_t error;         // ATEAM_CONTROLS_OK or the error of this tick
+} WheelOutputC_t;
+
+typedef struct ControllerTelemetryC {
+    bool vision_update;
+    bool vision_old;
+    uint32_t vision_insert_age_us;
+    Vector3C_t vision_pos;
+    Vector3C_t imu_input;         // accel x, accel y, gyro w (bias removed)
+    Vector3C_t pos_ekf;           // EKF buffer horizon, global
+    Vector3C_t vel_ekf_local;
+    Vector3C_t pos_est;           // present-time estimate, global
+    Vector3C_t vel_est_local;
+    Vector3C_t traj_pos;
+    Vector3C_t traj_vel;
+    Vector3C_t traj_accel_local;
+    Vector3C_t vel_u;             // commanded global body velocity
+    Vector3C_t accel_u_local;     // body accel produced by the current output
+    bool maneuver_active;
+} ControllerTelemetryC_t;
+
+typedef struct BodyController BodyController_t;
+
+ControllerParams_t ateam_controls_default_controller_params(void);
+
+// dt is the control period (s); the state estimator runs at 1 ms.
+int32_t ateam_controls_body_controller_new(float dt, BodyController_t** out);
+void ateam_controls_body_controller_free(BodyController_t* controller);
+void ateam_controls_body_controller_reset(BodyController_t* controller);
+
+WheelOutputC_t ateam_controls_body_controller_tick(
+    BodyController_t* controller,
+    const BodyCommandC_t* cmd,
+    const SensorInputC_t* sensors);
+
+ControllerTelemetryC_t ateam_controls_body_controller_telemetry(const BodyController_t* controller);
+// Present-time estimate: global x, y, theta, vx, vy, w.
+Vector6C_t ateam_controls_body_controller_state_estimate(const BodyController_t* controller);
+bool ateam_controls_body_controller_vision_active(const BodyController_t* controller);
+
+// Setters validate and leave the controller unchanged on error.
+ControllerParams_t ateam_controls_body_controller_params(const BodyController_t* controller);
+int32_t ateam_controls_body_controller_set_params(
+    BodyController_t* controller, ControllerParams_t params);
+RobotPhysicalParams_t ateam_controls_body_controller_physical_params(
+    const BodyController_t* controller);
+int32_t ateam_controls_body_controller_set_physical_params(
+    BodyController_t* controller, RobotPhysicalParams_t params);
+// Both restart the state estimator.
+int32_t ateam_controls_body_controller_set_ekf_process_std(
+    BodyController_t* controller, float pos_linear, float pos_angular, float vel_linear);
+int32_t ateam_controls_body_controller_set_ekf_measurement_std(
+    BodyController_t* controller, float linear, float angular);
+
 #ifdef __cplusplus
 }
 #endif

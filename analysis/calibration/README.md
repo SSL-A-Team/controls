@@ -11,7 +11,7 @@ to compare them before you commit a number.
 | Vision latency (camera exposure -> robot) | field setup | `vision_latency.py` | `DEFAULT_VISION_MIN_LATENCY_US` (`ateam-controls/src/defaults.rs`) | 56 ms |
 | Vision measurement noise (EKF R) | field setup | `vision_noise.py` | `DEFAULT_EKF_VISION_VAR_M`, `DEFAULT_EKF_VISION_VAR_RAD` (std squared, `defaults.rs`) | 10 mm, 0.01 rad |
 | Linear output efficiency, Coulomb friction | robot | `efficiency_friction.py` | `DEFAULT_PHYS_EFFICIENCY_XY`, `DEFAULT_PHYS_COULOMB_XY` (`defaults.rs`) | 0.75, 4.5 N |
-| Wheel slip feed-forward gain | robot | `wheel_slip.py` | `WHEEL_SLIP_COMP` (`control-board/src/motion/params/controller_params.rs`) | 1.2 |
+| Wheel slip feed-forward gain | robot | `wheel_slip.py` | `DEFAULT_WHEEL_SLIP_COMP` (`ateam-controls/src/body_control/params.rs`) | 1.2 |
 
 All current values were measured on robot 2 (Nov 12-13 2026) and are used for every robot.
 
@@ -112,7 +112,7 @@ python3 analysis/calibration/wheel_slip.py --home=0,0,3.14 --heading-ref 3.14 \
 Fits how much faster each wheel spins than the body moves, per amp of linear wheel
 current (robot 2: K ≈ 1.0). It also checks rotation, which should show no slip (|K| <
 ~0.3); the firmware compensates only the linear part. Validate around the fitted K (radio parameter `FF_WHEEL_SLIP_COMP`)
-(robot 2: 0 → 10.0 mm, 1.2 → 7.3 mm tracking RMS) and set `WHEEL_SLIP_COMP`.
+(robot 2: 0 → 10.0 mm, 1.2 → 7.3 mm tracking RMS) and set `DEFAULT_WHEEL_SLIP_COMP`.
 
 ## Rolling out
 

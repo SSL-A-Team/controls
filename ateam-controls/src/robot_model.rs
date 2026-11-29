@@ -9,7 +9,7 @@ use crate::{z_rotation_mat, ControlsError};
 /// force around with the feedback velocity near targets (yaw kicks).
 pub const FRICTION_XY_RAMP_MPS: f32 = 0.05;
 /// Commanded angular speed (rad/s) at which the angular Coulomb compensation reaches
-/// full strength. Its input excludes the gyro-rate feedback (see body_controller.rs),
+/// full strength. Its input excludes the gyro-rate feedback (see body_control/output_stage.rs),
 /// which otherwise dithered it +/-0.3 rad/s and forced a 0.6 rad/s ramp. At 0.6 a 1 deg heading error (0.15 rad/s P command) got
 /// a quarter of the compensation and stalled in stiction; 0.2 settles to the 0.57 deg
 /// anti-jitter edge, with angular accel jitter 0.9-1.4 rad/s^2 (2.1 before the

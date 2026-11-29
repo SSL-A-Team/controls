@@ -1,5 +1,5 @@
-"""Per-robot: wheel slip feed-forward gain (WHEEL_SLIP_COMP in
-control-board/src/motion/params/controller_params.rs).
+"""Per-robot: wheel slip feed-forward gain (DEFAULT_WHEEL_SLIP_COMP in
+ateam-controls/src/body_control/params.rs).
 
 Under linear load the wheel surface outruns the ground, roughly in proportion to the
 wheel force, so the firmware raises each wheel's velocity setpoint by
@@ -70,7 +70,7 @@ def main():
         k, r2, n = slip_fit(g, rotation=False)
         print(f"linear slip over {n} samples: K per wheel (FL, BL, BR, FR) {np.round(k, 2)}, R^2 {np.round(r2, 2)}")
         k_lin = float(np.mean(k))
-        print(f"  K = {k_lin:.2f} (rad/s)/A -> WHEEL_SLIP_COMP (fitted; validate before using)")
+        print(f"  K = {k_lin:.2f} (rad/s)/A -> DEFAULT_WHEEL_SLIP_COMP (fitted; validate before using)")
         ramp = test_cmd("theta_ramp_test", args, "--w", 1.8, "--ramp", 0.5, "--hold-w", 0.2)
         g = record_during(args, [ramp], duration=16)[1]
         k, r2, n = slip_fit(g, rotation=True)
