@@ -165,7 +165,7 @@ export type RobotClockAnchor = { offsetSec?: number };
 // Well above radio latency jitter (tens of ms), well below a reboot's clock jump.
 const REANCHOR_THRESHOLD_SEC = 0.5;
 
-function syncedHeaderStamp(
+export function syncedHeaderStamp(
   msg: any,
   receiveTime: { sec: number; nsec: number },
   anchor: RobotClockAnchor,

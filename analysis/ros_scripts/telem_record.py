@@ -9,7 +9,9 @@ position and local velocity estimate, body control mode, age (s) of the vision m
 EKF applied this frame and whether it was too old to use, then per motor (FL, BL, BR, FR):
 encoder speed, hall speed, speed setpoint, current setpoint, measured current (mean
 of the 20 samples, unsigned), bus voltage, motor voltage command, motion type,
-torque_limited.
+torque_limited; then the controller stage fields: trajectory position / velocity
+(global, sampled after the control tick), planned acceleration (robot frame), vel_u
+(global) and accel_u (robot frame, motor side), plus the motors' master_error.
 """
 
 from __future__ import annotations
@@ -27,7 +29,30 @@ MOTORS = ("front_left_motor", "back_left_motor", "back_right_motor", "front_righ
 MOTOR_FIELDS = ("enc", "hall", "vel_sp", "i_sp", "i_meas", "vbus", "vmot", "mct", "tlim")
 COLUMNS = (["t_host", "t_robot", "gyro", "vis_x", "vis_y", "vis_th", "vis_upd", "x", "y", "th",
             "vx_l", "vy_l", "vw_l", "bcm", "vis_age", "vis_old"]
-           + [f"{f}{i}" for i in range(4) for f in MOTOR_FIELDS])
+           + [f"{f}{i}" for i in range(4) for f in MOTOR_FIELDS]
+           + [f"{g}_{a}" for g in ("traj_pos", "traj_vel", "traj_acc", "vel_u", "acc_u") for a in "xyw"]
+           + [f"merr{i}" for i in range(4)])
+
+
+def telem_row(m):
+    """One COLUMNS row from an ExtendedTelemetry message (t_host = now)."""
+    b = m.body_control_telemetry
+    row = [time.monotonic(), ((m.timestamp_us_hi << 32) | m.timestamp_us_lo) * 1e-6, b.imu_gyro_w,
+           *b.vision_pos[:3], float(b.vision_update), *b.pos_est[:3],
+           *b.vel_est[:3], float(b.body_control_mode),
+           b.vision_insert_age_us * 1e-6, float(b.vision_old)]
+    for name in MOTORS:
+        mot = getattr(m, name)
+        c, v = mot.current_telemetry, mot.velocity_telemetry
+        samples = list(c.current_samples_ma)
+        row += [v.wheel_vel_rads, c.hall_vel_est_drads / 10.0, v.vel_setpoint_rads,
+                c.current_setpoint_ma / 1000.0, (sum(samples) / len(samples) / 1000.0) if samples else 0.0,
+                c.bus_voltage_mv / 1000.0, c.motor_voltage_cmd_mv / 1000.0,
+                float(mot.motion_control_type), float(mot.torque_limited)]
+    for f in (b.traj_pos, b.traj_vel, b.traj_accel, b.vel_u, b.accel_u):
+        row += list(f[:3])
+    row += [float(getattr(m, name).master_error) for name in MOTORS]
+    return row
 
 
 class Recorder(Node):
@@ -37,20 +62,7 @@ class Recorder(Node):
         self.create_subscription(ExtendedTelemetry, f"/robot_feedback/extended/robot{robot}", self.cb, 200)
 
     def cb(self, m):
-        b = m.body_control_telemetry
-        row = [time.monotonic(), ((m.timestamp_us_hi << 32) | m.timestamp_us_lo) * 1e-6, b.imu_gyro_w,
-               *b.vision_pos[:3], float(b.vision_update), *b.pos_est[:3],
-               *b.vel_est[:3], float(b.body_control_mode),
-               b.vision_insert_age_us * 1e-6, float(b.vision_old)]
-        for name in MOTORS:
-            mot = getattr(m, name)
-            c, v = mot.current_telemetry, mot.velocity_telemetry
-            samples = list(c.current_samples_ma)
-            row += [v.wheel_vel_rads, c.hall_vel_est_drads / 10.0, v.vel_setpoint_rads,
-                    c.current_setpoint_ma / 1000.0, (sum(samples) / len(samples) / 1000.0) if samples else 0.0,
-                    c.bus_voltage_mv / 1000.0, c.motor_voltage_cmd_mv / 1000.0,
-                    float(mot.motion_control_type), float(mot.torque_limited)]
-        self.rows.append(row)
+        self.rows.append(telem_row(m))
 
 
 def main():

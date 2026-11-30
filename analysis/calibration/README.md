@@ -11,6 +11,11 @@ to compare them before you commit a number.
 | Vision latency (camera exposure -> robot) | field setup | `vision_latency.py` | `DEFAULT_VISION_MIN_LATENCY_US` (`ateam-controls/src/defaults.rs`) | 56 ms |
 | Vision measurement noise (EKF R) | field setup | `vision_noise.py` | `DEFAULT_EKF_VISION_VAR_M`, `DEFAULT_EKF_VISION_VAR_RAD` (std squared, `defaults.rs`) | 10 mm, 0.01 rad |
 | Linear output efficiency, Coulomb friction | robot | `efficiency_friction.py` | `DEFAULT_PHYS_EFFICIENCY_XY`, `DEFAULT_PHYS_COULOMB_XY` (`defaults.rs`) | 0.72, 2.65 N (untuned starting point; robot 2 fit: 0.75, 4.5 N) |
+| Encoder (wheel velocity response) model | robot | `encoder_model_fit.py` | `ENC_MODEL_K`, `ENC_MODEL_T` (`control-board/src/motion/params/controller_params.rs`) | K 1.0 / 0.95, T 0.05 / 0.095 s per m/s (untuned starting point) |
+
+Checks (no value to set): `vision_age_smoke.py` checks that the reported vision age
+(`vision_insert_age_us`) is plausible; see the controller test plan
+(`CONTROLS_TEST_PLAN.md` in the firmware repo) for when to run it.
 
 All current values were measured on robot 2 (Nov 12-13 2026) and are used for every robot.
 
