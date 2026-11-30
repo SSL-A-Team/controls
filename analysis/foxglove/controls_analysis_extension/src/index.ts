@@ -11,6 +11,7 @@
 //   /robot_feedback/basic/robot0..15     -> /analysis_basic    (BasicAnalysis)
 //   /robot_motion_commands/robot0..15    -> /analysis_control   (MotionCommand)
 //   /{blue,yellow}_team/robot0..15       -> /analysis_vision    (VisionState)
+//   /robot_feedback/extended/robot0..15  -> /analysis_stages    (StageAnalysis)
 //
 // Selection is driven by the `robot` global variable (and `team` for vision):
 // each converter is registered with `watchVariables`, so it is recreated when the
@@ -37,6 +38,7 @@ import {
   buildMotionCommand,
   motionCommandSchemaDescription,
 } from "./motionCommand";
+import { buildStageAnalysis, stageAnalysisSchemaDescription } from "./stageAnalysis";
 import { buildVisionState, visionStateSchemaDescription } from "./visionState";
 
 // Global variables that select what is displayed.
@@ -60,12 +62,14 @@ export const TELEM_TOPIC = "/analysis_telem";
 export const BASIC_TOPIC = "/analysis_basic";
 export const CONTROL_TOPIC = "/analysis_control";
 export const VISION_TOPIC = "/analysis_vision";
+export const STAGES_TOPIC = "/analysis_stages";
 
 // Converted schema names.
 export const CONTROLS_ANALYSIS_SCHEMA = "ateam_controls_analysis/ControlsAnalysis";
 export const BASIC_ANALYSIS_SCHEMA = "ateam_controls_analysis/BasicAnalysis";
 export const MOTION_COMMAND_SCHEMA = "ateam_controls_analysis/MotionCommand";
 export const VISION_STATE_SCHEMA = "ateam_controls_analysis/VisionState";
+export const STAGE_ANALYSIS_SCHEMA = "ateam_controls_analysis/StageAnalysis";
 
 function extendedTopic(robot: number): string {
   return EXTENDED_TOPIC_TEMPLATE.replace("{robot}", String(robot));
@@ -130,6 +134,24 @@ export function activate(extensionContext: ExtensionContext): void {
         }
         return buildControlsAnalysis(msg, messageEvent.receiveTime, clock);
       };
+    },
+  });
+
+  // ExtendedTelemetry -> StageAnalysis (controller stage test views).
+  extensionContext.registerMessageConverter({
+    type: "topic",
+    inputTopics: ROBOT_IDS.map(extendedTopic),
+    outputTopic: STAGES_TOPIC,
+    outputSchemaName: STAGE_ANALYSIS_SCHEMA,
+    outputSchemaDescription: stageAnalysisSchemaDescription(),
+    watchVariables: [ROBOT_VARIABLE],
+    create: (globalVariables) => {
+      const selected = extendedTopic(robotIdFrom(globalVariables[ROBOT_VARIABLE]));
+      const clock: RobotClockAnchor = {};
+      return (messageEvent) =>
+        messageEvent.topic === selected
+          ? buildStageAnalysis(messageEvent.message, messageEvent.receiveTime, clock)
+          : undefined;
     },
   });
 

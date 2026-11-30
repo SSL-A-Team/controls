@@ -40,7 +40,7 @@ class SafetyLimits:
     field_y_abs = 0.25     # m, absolute tether box
     speed = 0.8            # m/s, KF estimate (0.2 m moves peak ~0.6)
     ang_speed = 4.0        # rad/s, gyro
-    wheel_current = 4.2    # A, motor current setpoint (4 A boost cap)
+    wheel_current = 6.8    # A, motor current setpoint (wheel firmware clamps at 6.65 A)
     wheel_speed = 60.0     # rad/s, encoder
     telem_stale_s = 0.8    # robot radio TX stalls ~0.5 s every 1-2 min; firmware stops itself at 0.5 s without commands
     vision_stale_s = 0.8   # from telemetry vision_update, so it sees the same radio stalls; firmware holds at 0.5 s
