@@ -12,7 +12,7 @@
 //        ratio to vel_u (steady state 1/K: x 1.0, y 1.053)
 //   S12  speed error (setpoint - encoder)
 //   S13  speed-loop share of the current (setpoint - FF), measured current,
-//        motor voltage command vs the motor board's voltage cap model
+//        motor voltage command
 //
 // Stateless: one telemetry message in, one out. Constants mirror
 // ateam-controls/src/defaults.rs, control-board controller_params.rs and
@@ -32,11 +32,6 @@ const IZ = 0.008;
 const KT = 0.0335;
 const AJ_XY = 0.01;
 const AJ_W = 0.01;
-const R_LOOP = 0.864;
-const KE = 0.0335;
-const CAP_HEADROOM = 0.25;
-const CAP_MARGIN_A = 0.5;
-const CAP_KE_TOL = 0.1;
 
 const WHEELS = ["front_left", "back_left", "back_right", "front_right"] as const;
 const MOTOR_ATTR = ["front_left_motor", "back_left_motor", "back_right_motor", "front_right_motor"];
@@ -87,18 +82,10 @@ function wrap(a: number): number {
   return a - 2 * Math.PI * Math.round(a / (2 * Math.PI));
 }
 
-export function voltageCap(iCmd: number, hallRads: number): number {
-  const iAllow = Math.abs(iCmd) * (1 + CAP_HEADROOM) + CAP_MARGIN_A;
-  const bemf = KE * Math.abs(hallRads);
-  const against = Math.sign(hallRads) * Math.sign(iCmd) < 0;
-  const cap = R_LOOP * iAllow + (against ? -bemf * (1 + CAP_KE_TOL) : bemf * (1 - CAP_KE_TOL));
-  return Math.max(cap, 0);
-}
-
 const WHEEL_FIELDS = [
   "vel_kinematic", "vel_setpoint", "vel_encoder", "vel_hall", "speed_error",
   "current_ff", "current_setpoint", "current_loop", "current_measured",
-  "voltage_cmd", "voltage_cap", "voltage_cap_margin", "torque_limited",
+  "voltage_cmd", "torque_limited",
 ] as const;
 const BODY_FIELDS = [
   "err_x_mm", "err_y_mm", "err_theta_mrad", "scale_xy", "scale_w",
@@ -175,7 +162,6 @@ export function buildStageAnalysis(
     const samples: number[] = Array.from(ct.current_samples_ma ?? [], Number);
     const imeas = samples.length > 0 ? samples.reduce((x, y) => x + y, 0) / samples.length / 1e3 : NAN;
     const vcmd = Number(ct.motor_voltage_cmd_mv ?? NAN) / 1e3;
-    const cap = voltageCap(isp, hall);
     out[w] = {
       vel_kinematic: wkin[k],
       vel_setpoint: sp[k],
@@ -187,8 +173,6 @@ export function buildStageAnalysis(
       current_loop: isp - iff[k]!,
       current_measured: imeas,
       voltage_cmd: vcmd,
-      voltage_cap: cap,
-      voltage_cap_margin: cap - Math.abs(vcmd),
       torque_limited: Number(m?.torque_limited ?? NAN),
     };
   });

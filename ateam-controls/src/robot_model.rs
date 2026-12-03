@@ -7,7 +7,7 @@ use crate::{z_rotation_mat, ControlsError};
 pub const FRICTION_XY_MIN_SPEED_MPS: f32 = 0.01;
 /// Commanded angular speed (rad/s) above which the full angular friction
 /// compensation is applied; at or below it the angular compensation is off.
-pub const FRICTION_W_MIN_SPEED_RADPS: f32 = 1e-3;
+pub const FRICTION_W_MIN_SPEED_RADPS: f32 = 0.01;
 /// Largest accepted friction parameter (N, N*s/m, N*m, N*m*s/rad); rejects typos.
 pub const MAX_FRICTION_PARAM: f32 = 10.0;
 /// Smallest accepted output efficiency (bounds the feed-forward gain at 1/MIN_EFFICIENCY).
