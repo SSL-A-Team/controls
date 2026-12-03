@@ -42,7 +42,7 @@ def replay(t, u, k, tc):
 
 def fit_axis(t, u, v, moving):
     best = None
-    for k in np.arange(0.80, 1.101, 0.01):
+    for k in np.arange(0.50, 1.101, 0.01):
         for tc in np.arange(0.0, 0.301, 0.005):
             e = replay(t, u, k, tc) - v
             r = float(np.sqrt(np.mean(e[moving] ** 2)))
