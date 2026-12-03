@@ -54,6 +54,13 @@ SET_LINE = re.compile(r"HFCAP_SET (\w+)")
 def load_set(path: str):
     """Return (set name, names, (N, n) float array in SI units) for the last
     complete capture in the log."""
+    set_name, names, a, _ = load_set_valid(path)
+    return set_name, names, a
+
+
+def load_set_valid(path: str):
+    """load_set plus a per-row mask: False where the row was lost to RTT overflow
+    and filled by interpolation."""
     caps, cur, cur_set, set_name = [], {}, None, None
     with open(path, errors="replace") as f:
         for line in f:
@@ -88,12 +95,13 @@ def load_set(path: str):
     a = np.full((n, width), np.nan)
     for i, r in cap.items():
         a[i] = r
+    valid = ~np.isnan(a[:, 0])
     if missing:
         print(f"warning: {missing} rows missing (RTT overflow); interpolating")
         for c in range(a.shape[1]):
             bad = np.isnan(a[:, c])
             a[bad, c] = np.interp(np.flatnonzero(bad), np.flatnonzero(~bad), a[~bad, c])
-    return set_name, list(names), a / np.array(scale, float)
+    return set_name, list(names), a / np.array(scale, float), valid
 
 
 def load(path: str) -> np.ndarray:
@@ -128,9 +136,9 @@ def main():
     ap.add_argument("--end", type=float, default=None)
     ap.add_argument("--plot", action="store_true")
     args = ap.parse_args()
-    set_name, names, a = load_set(args.log)
+    set_name, names, a, valid = load_set_valid(args.log)
     if args.out:
-        np.savez(args.out, data=a, names=np.array(names), set=set_name)
+        np.savez(args.out, data=a, names=np.array(names), set=set_name, valid=valid)
     if set_name != "actuator":
         print(f"{set_name} capture: {len(a)} samples; analyze with hf_stage_check.py")
         return

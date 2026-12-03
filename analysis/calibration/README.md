@@ -10,7 +10,7 @@ to compare them before you commit a number.
 |---|---|---|---|---|
 | Vision latency (camera exposure -> robot) | field setup | `vision_latency.py` | `DEFAULT_VISION_MIN_LATENCY_US` (`ateam-controls/src/defaults.rs`) | 56 ms |
 | Vision measurement noise (EKF R) | field setup | `vision_noise.py` | `DEFAULT_EKF_VISION_VAR_M`, `DEFAULT_EKF_VISION_VAR_RAD` (std squared, `defaults.rs`) | 10 mm, 0.01 rad |
-| Linear output efficiency, Coulomb friction | robot | `efficiency_friction.py` | `DEFAULT_PHYS_EFFICIENCY_XY`, `DEFAULT_PHYS_COULOMB_XY` (`defaults.rs`) | 0.72, 2.65 N (untuned starting point; robot 2 fit: 0.75, 4.5 N) |
+| Linear output efficiency, Coulomb friction | robot | `efficiency_friction.py` | `DEFAULT_PHYS_EFFICIENCY_XY`, `DEFAULT_PHYS_COULOMB_XY` (`defaults.rs`) | 0.72, 3.97 N (robot 2, Dec 2: fit 0.90 / 3.97 N; 0.72 tracked best in A/B) |
 | Encoder (wheel velocity response) model | robot | `encoder_model_fit.py` | `ENC_MODEL_K`, `ENC_MODEL_T` (`control-board/src/motion/params/controller_params.rs`) | K 1.0 / 0.95, T 0.05 / 0.095 s per m/s (untuned starting point) |
 
 Checks (no value to set): `vision_age_smoke.py` checks that the reported vision age
@@ -93,7 +93,7 @@ mean offset; a constant offset points at a bias, not R. Set the two variances
 ```
 python3 analysis/calibration/efficiency_friction.py --home=0,0,3.14 --heading-ref 3.14
 python3 analysis/calibration/efficiency_friction.py --home=0,0,3.14 --heading-ref 3.14 \
-    --skip-fit --validate 4.5,0.1,0,0,0.75,0.8 3.9,0.1,0,0,0.75,0.8
+    --skip-fit --validate 4.5,0,0.1,0,0.75,0.8 3.9,0,0.1,0,0.75,0.8
 ```
 
 The fit uses forward, sideways and diagonal moves:
@@ -101,7 +101,7 @@ The fit uses forward, sideways and diagonal moves:
 fitted Coulomb force covers only what the model captures: on robot 2 it fits 3.7-3.9 N,
 but 4.5 N tracked as well or better. So validate it. `--validate` sets each
 `PHYS_FRICTION_MODEL` candidate
-(`coulomb_lin, coulomb_ang, viscous_lin, viscous_ang, efficiency_lin, efficiency_ang`)
+(`coulomb_lin, viscous_lin, coulomb_ang, viscous_ang, efficiency_lin, efficiency_ang`)
 and reports trajectory tracking over the move set; use the default `--repeats 2` or
 more, and treat differences under ~1 mm as noise.
 

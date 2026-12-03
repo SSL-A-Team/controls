@@ -27,7 +27,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import stage_model as sm  # noqa: E402
-from hf_capture_decode import load_set  # noqa: E402
+from hf_capture_decode import load_set_valid  # noqa: E402
 
 XYW = ("x", "y", "w")
 
@@ -45,15 +45,23 @@ def main():
     ap.add_argument("--fb-xy", type=float, nargs=3, default=sm.POS_FB_XY, metavar=("K", "MAX", "AJ"))
     ap.add_argument("--fb-w", type=float, nargs=4, default=sm.POS_FB_W, metavar=("K", "MAX", "AJ", "VEL_K"))
     ap.add_argument("--plot", default=None, help="write a per-stage residual figure")
+    ap.add_argument("--t0", type=float, default=0.0, help="analyze from this time into the capture (s)")
+    ap.add_argument("--t1", type=float, default=None,
+                    help="analyze up to this time into the capture (s), e.g. before a safety trip locks the motors out")
     args = ap.parse_args()
 
     if args.log.endswith(".npz"):
         z = np.load(args.log)
         names, a = list(z["names"]), z["data"]
+        valid = z["valid"] if "valid" in z else np.ones(len(a), bool)
     else:
-        set_name, names, a = load_set(args.log)
+        set_name, names, a, valid = load_set_valid(args.log)
         if set_name != "stages":
             raise SystemExit(f"{set_name} capture; build the control board with --features hf-capture-stages")
+    i0 = int(round(args.t0 * 1000))
+    i1 = len(a) if args.t1 is None else int(round(args.t1 * 1000))
+    a = a[i0:i1]
+    valid = np.asarray(valid, bool)[i0:i1]
     d = {n: a[:, i] for i, n in enumerate(names)}
     n = len(a)
     phys = sm.Phys()
@@ -70,9 +78,24 @@ def main():
     results = []  # (stage, description, max residual, tolerance, unit)
     series = {}
 
-    def check(stage, desc, got, want, tol, unit):
-        """tol may be per sample (broadcast against the residual)."""
+    def row_mask(m):
+        """Validity for a residual over all m = n rows, or m = n - 1 consecutive-row pairs."""
+        if m == len(valid):
+            return valid
+        if m == len(valid) - 1:
+            return valid[1:] & valid[:-1]
+        raise ValueError(f"residual over {m} rows of {len(valid)}: pass vmask")
+
+    def check(stage, desc, got, want, tol, unit, vmask=None):
+        """tol may be per sample (broadcast against the residual). Rows lost to RTT
+        overflow (interpolated by the decoder) are not checked: residuals over all
+        rows (or consecutive pairs) are masked automatically; for a row subset, pass
+        vmask = valid[subset]."""
         res = np.asarray(got, float) - np.asarray(want, float)
+        if res.ndim >= 1 and len(res):
+            vm = row_mask(len(res)) if vmask is None else np.asarray(vmask, bool)
+            res = res.copy()
+            res[~vm] = np.nan
         r = np.abs(res)
         t = np.asarray(tol, float)
         if t.ndim == 1 and r.ndim == 2 and len(t) == len(r):
@@ -89,8 +112,12 @@ def main():
         series[f"{stage} {desc}"] = res
 
     # S0: loop timing - consecutive ticks, no skipped control cycles.
-    dt_tick = np.diff(d["tick"]) % 65536
-    skipped = int(np.sum(dt_tick != 1))
+    # Only between rows that were actually captured (interpolated ticks are not real).
+    vi = np.flatnonzero(valid)
+    dt_tick = np.diff(np.round(d["tick"][vi])) % 256  # the captured control sequence number wraps at 256
+    skipped = int(np.sum(dt_tick != (np.diff(vi) % 256)))
+    if len(vi) < len(valid):
+        print(f"   {len(valid) - len(vi)} rows lost to RTT overflow are excluded from the checks")
     results.append(("S0", "control ticks consecutive (count of gaps)", skipped, 0, "gaps"))
 
     ref_pos = cols(d, "ref_", ("x", "y", "th"))
@@ -119,22 +146,24 @@ def main():
                          tuple(args.fb_xy), tuple(args.fb_w), bp)
         # Feedback uses the estimate heading; the capture holds the reference heading at
         # 1 mrad and the error at 0.01 mrad, so heading-rotated values are good to ~1e-3.
-        check("S4", "anti-jitter scale xy", d["scale_xy"][ok], tr["scale_xy"], 2e-3, "")
-        check("S4", "anti-jitter scale w", d["scale_w"][ok], tr["scale_w"], 2e-3, "")
+        check("S4", "anti-jitter scale xy", d["scale_xy"][ok], tr["scale_xy"], 2e-3, "", vmask=valid[ok])
+        check("S4", "anti-jitter scale w", d["scale_w"][ok], tr["scale_w"], 2e-3, "", vmask=valid[ok])
         check("S5", "XY position P (robot frame) [m/s]", np.column_stack([d["p_x"], d["p_y"]])[ok],
-              tr["p_xy"], 3e-3, "m/s")
-        check("S5", "theta position P [rad/s]", d["p_w"][ok], tr["p_w"], 2e-3, "rad/s")
-        check("S5", "theta rate feedback [rad/s]", d["rate_fb_w"][ok], tr["rate_fb"], 3e-3, "rad/s")
+              tr["p_xy"], 3e-3, "m/s", vmask=valid[ok])
+        check("S5", "theta position P [rad/s]", d["p_w"][ok], tr["p_w"], 2e-3, "rad/s", vmask=valid[ok])
+        # rate_fb = VEL_K * (ref_vw - est_w), both captured at 1 mrad/s: up to 3 mrad/s.
+        check("S5", "theta rate feedback [rad/s]", d["rate_fb_w"][ok], tr["rate_fb"], 3.5e-3, "rad/s", vmask=valid[ok])
         # Reference velocity is quantized at 1 mm/s and rotated by the 1 mrad heading.
         tol_v = 4e-3 + 1e-3 * np.abs(ref_vel[ok, :2]).max(initial=0)
-        check("S6", "tracking velocity xy [m/s]", vtrk[ok, :2], tr["vel_track"][:, :2], tol_v, "m/s")
-        check("S6", "tracking velocity w [rad/s]", vtrk[ok, 2], tr["vel_track"][:, 2], 4e-3, "rad/s")
+        check("S6", "tracking velocity xy [m/s]", vtrk[ok, :2], tr["vel_track"][:, :2], tol_v, "m/s", vmask=valid[ok])
+        # ref + P + rate feedback, each recomputed from 1 mrad/s-quantized captures.
+        check("S6", "tracking velocity w [rad/s]", vtrk[ok, 2], tr["vel_track"][:, 2], 5e-3, "rad/s", vmask=valid[ok])
         acc_want = sm.rot_comp(tr["acc_track"], est_w[ok], bp)
         tol_a = 4e-3 + 2e-3 * np.abs(ref_acc[ok, :2]).max(initial=0)
-        check("S6/S7", "tracking accel xy (after rot comp) [m/s^2]", au[ok, :2], acc_want[:, :2], tol_a, "m/s^2")
+        check("S6/S7", "tracking accel xy (after rot comp) [m/s^2]", au[ok, :2], acc_want[:, :2], tol_a, "m/s^2", vmask=valid[ok])
         # The anti-jitter scale is recomputed from the 0.01 mrad error (1e-3 relative).
         check("S6/S7", "tracking accel w [rad/s^2]", au[ok, 2], acc_want[:, 2],
-              0.03 + 2e-3 * np.abs(ref_acc[ok, 2]), "rad/s^2")
+              0.03 + 2e-3 * np.abs(ref_acc[ok, 2]), "rad/s^2", vmask=valid[ok])
 
     if args.mode in ("vel", "open"):
         # run_vel_track / run_traj_open_loop: the reference rotated into the robot frame
@@ -158,18 +187,28 @@ def main():
 
     # S8: feed-forward split.
     want_ffa = np.zeros_like(au) if bp & sm.BYPASS["ACCEL_FF"] else model.ff_accel_part(au)
-    want_fff = np.zeros_like(vu) if bp & sm.BYPASS["FRICTION_FF"] else model.ff_friction_part(vu)
+    # Friction direction comes from the tracking velocity without the angular rate
+    # feedback (ManeuverSetpoints::body_vel_ref), rotation-compensated and clamped like
+    # vel_u (body_controller.rs).
+    vfric = vtrk.copy()
+    vfric[:, 2] -= d["rate_fb_w"]
+    vref = sm.clamp_vel(sm.rot_comp(vfric, est_w, bp))
+    want_fff = np.zeros_like(vu) if bp & sm.BYPASS["FRICTION_FF"] else model.ff_friction_part(vref)
     check("S8", "accel FF xy = accel_u / eff [m/s^2]", ffa[:, :2], want_ffa[:, :2], 4e-3, "m/s^2")
     check("S8", "accel FF w [rad/s^2]", ffa[:, 2], want_ffa[:, 2], 0.03, "rad/s^2")
     # Friction FF switches sign at the 1 cm/s deadband; skip ticks right at it.
-    # The friction direction comes from vel_u, captured at 1 mm/s: allow for the
-    # direction quantization at low speed.
-    speed = np.hypot(vu[:, 0], vu[:, 1])
+    # The reference velocity is captured at 1 mm/s: allow for the direction
+    # quantization at low speed.
+    speed = np.hypot(vref[:, 0], vref[:, 1])
     edge = np.abs(speed - sm.FRICTION_XY_MIN_SPEED) < 2e-3
     tol_f = 4e-3 + np.hypot(want_fff[:, 0], want_fff[:, 1]) * 1.5e-3 / np.maximum(speed, 1e-3)
-    check("S8", "friction FF xy [m/s^2]", fff[~edge, :2], want_fff[~edge, :2], tol_f[~edge], "m/s^2")
-    edge_w = np.abs(np.abs(vu[:, 2]) - sm.FRICTION_W_MIN_SPEED) < 2e-3
-    check("S8", "friction FF w [rad/s^2]", fff[~edge_w, 2], want_fff[~edge_w, 2], 0.03, "rad/s^2")
+    check("S8", "friction FF xy [m/s^2]", fff[~edge, :2], want_fff[~edge, :2], tol_f[~edge], "m/s^2",
+          vmask=valid[~edge])
+    # The friction angular velocity is recomputed from two 1 mrad/s-quantized captures
+    # (vtrk_w - rate_fb_w), so its side of the friction deadband is unknown within ~2 mrad/s of it.
+    edge_w = np.abs(np.abs(vref[:, 2]) - sm.FRICTION_W_MIN_SPEED) < 2e-3
+    check("S8", "friction FF w [rad/s^2]", fff[~edge_w, 2], want_fff[~edge_w, 2], 0.03, "rad/s^2",
+          vmask=valid[~edge_w])
 
     # S9: kinematics.
     # vel_u at 1 mm/s through 1/r: ~0.06 rad/s worst case.
@@ -178,10 +217,17 @@ def main():
 
     # S10: slope limit (initialized from the first captured output) + per-wheel clamp.
     max_step = np.inf if bp & sm.BYPASS["SLOPE_LIMIT"] else sm.SLOPE_LIMIT_A_PER_TICK
-    iff_want = sm.slope_limit(itgt[1:], iff[0], max_step)
+    # Replay the limiter (its state is the pre-clamp value, so it keeps rising under the
+    # clamp), restarting from the captured output after each run of lost rows.
+    iff_want = np.full_like(itgt[1:], np.nan)
+    starts = [0] + [k for k in range(1, len(valid)) if valid[k] and not valid[k - 1]]
+    ends = starts[1:] + [len(valid)]
+    for s0, s1 in zip(starts, ends):
+        if s1 - s0 > 1:
+            iff_want[s0:s1 - 1] = sm.slope_limit(itgt[s0 + 1:s1], iff[s0], max_step)
     iff_want = np.clip(iff_want, -sm.WHEEL_FF_CURRENT_LIMIT_A, sm.WHEEL_FF_CURRENT_LIMIT_A)
     check("S10", "wheel FF current sent [A]", iff[1:], iff_want, 0.01, "A")
-    step = np.abs(np.diff(iff, axis=0)).max(initial=0)
+    step = np.abs(np.diff(iff, axis=0))[row_mask(len(iff) - 1)].max(initial=0)
     results.append(("S10", "max FF current step per tick [A]", step,
                     max_step + 2e-3 if np.isfinite(max_step) else np.inf, "A"))
 
@@ -208,20 +254,26 @@ def main():
     results.append(("S13", "max |motor total current| [A]", float(np.abs(itot).max()), lim + 0.05, "A"))
     loop = itot - iff
     e = wset - wmeas
-    m = np.abs(e) > 2.0  # outside the speed-loop anti-jitter band
+    m = np.abs(e) > 2.0  # outside the speed-loop anti-jitter band (1.57 rad/s)
     kp = float(np.sum(loop[m] * e[m]) / np.sum(e[m] ** 2)) if m.sum() > 20 else float("nan")
     print(f"   S12 wheel speed error rms {np.sqrt(np.mean(e ** 2)):.2f} rad/s, max {np.abs(e).max():.2f} rad/s")
     print(f"   S13 speed-loop current vs speed error fit (|err| > 2 rad/s, n={int(m.sum())}): "
-          f"{kp:.3f} A/(rad/s) (expect ~1.03 if the loop is closed, ~0 if disabled)")
+          f"{kp:.3f} A/(rad/s) (expect ~0.30 if the loop is closed, ~0 if disabled)")
 
     print(f"\n{'stage':6s} {'check':58s} {'max resid':>10s} {'tol':>8s}  result")
-    fails = 0
+    fails = skipped_n = 0
     for stage, desc, mx, tol, unit in results:
         tol_v = float(tol)
+        if not np.isfinite(mx) and not np.isfinite(tol_v):
+            # nothing to compare in this window (e.g. the encoder model replay warm-up)
+            skipped_n += 1
+            print(f"{stage:6s} {desc:58s} {'-':>10s} {'-':>8s}  n/a")
+            continue
         ok = np.isfinite(mx) and mx <= tol_v
         fails += not ok
         print(f"{stage:6s} {desc:58s} {mx:10.4g} {tol_v:8.3g}  {'PASS' if ok else 'FAIL'}")
-    print(f"\n{len(results) - fails}/{len(results)} checks pass")
+    n = len(results) - skipped_n
+    print(f"\n{n - fails}/{n} checks pass" + (f" ({skipped_n} n/a)" if skipped_n else ""))
 
     if args.plot:
         import matplotlib

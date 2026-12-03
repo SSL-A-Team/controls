@@ -34,8 +34,8 @@ for the controller stage tests (`CONTROLS_TEST_PLAN.md` in the firmware repo): S
 tracking error and anti-jitter scales, S7 `vel_u` in the robot frame, S11 compensated
 command and its ratio to `vel_u`, and per wheel S9/S11/S12 speeds (kinematic,
 setpoint, encoder, hall), S12 speed error, S9/S13 currents (FF reconstructed from
-`accel_u`, setpoint, speed-loop share, measured) and S13 motor voltage vs the motor
-board's voltage cap model. Rebuild the extension (`npm run build`, `npm run
+`accel_u`, setpoint, speed-loop share, measured) and S13 motor voltage command.
+Rebuild the extension (`npm run build`, `npm run
 local-install`) after pulling.
 
 ## Contents

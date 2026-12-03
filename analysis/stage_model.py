@@ -30,7 +30,7 @@ POS_FB_XY = (8.0, 2.0, 0.01)  # K, MAX, ANTI_JITTER
 POS_FB_W = (8.0, 8.0, 0.01, 2.0)  # K, MAX, ANTI_JITTER, VEL_K
 BODY_VEL_CLAMP = (10.0, 5.0 * 2 * np.pi)
 FRICTION_XY_MIN_SPEED = 0.01
-FRICTION_W_MIN_SPEED = 1e-3
+FRICTION_W_MIN_SPEED = 0.01
 
 # Stage bypass mask bits (control_context.rs stage_bypass, `stage-test` firmware,
 # radio parameter id 10).
@@ -48,9 +48,9 @@ class Phys:
     mass: float = 2.7
     iz: float = 0.008
     kt: float = 0.0335
-    coulomb_xy: float = 2.65 * 2.7 / 2.78
+    coulomb_xy: float = 3.97
     viscous_xy: float = 0.0
-    coulomb_w: float = 0.097 * (2.7 / 2.78) * (0.0814 / 0.079)
+    coulomb_w: float = 0.097
     viscous_w: float = 0.0
     eff_xy: float = 0.72
     eff_w: float = 0.72

@@ -12,7 +12,7 @@ the checks here are the relations visible in it:
        speed loop is off; otherwise the difference is the speed loop's current
   S12  speed loop current vs (setpoint - encoder) speed error: gain fit
   S13  motor current setpoint within the wheel current limit; torque_limited count;
-       motor voltage command within the motor board's voltage cap model
+       measured current tracks the setpoint while the wheel turns
 
     python analysis/telem_stage_check.py rec.npz [--t0 2 --t1 20]
 """
@@ -27,20 +27,6 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import stage_model as sm  # noqa: E402
-
-# Wheel motor voltage cap (motor-controller/bin/wheel-torque/motor_config.h)
-R_LOOP_OHM = 0.864
-KE_V_PER_RADS = 858 / 256 / 1000 * 10  # MOTOR_KE_MV_PER_DRAD_Q8 -> V/(rad/s)
-CAP_HEADROOM, CAP_MARGIN_A, CAP_KE_TOL = 0.25, 0.5, 0.10
-
-
-def voltage_cap(i_cmd, hall_rads):
-    i_allow = np.abs(i_cmd) * (1 + CAP_HEADROOM) + CAP_MARGIN_A
-    bemf = KE_V_PER_RADS * np.abs(hall_rads)
-    against = np.sign(hall_rads) * np.sign(i_cmd) < 0
-    cap = R_LOOP_OHM * i_allow + np.where(against, -bemf * (1 + CAP_KE_TOL), bemf * (1 - CAP_KE_TOL))
-    return np.maximum(cap, 0.0)
-
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -95,7 +81,6 @@ def main():
     au = np.column_stack([g("acc_u_x"), g("acc_u_y"), g("acc_u_w")])
     sp, enc, hall = w4("vel_sp"), w4("enc"), w4("hall")
     isp, tlim = w4("i_sp"), w4("tlim")
-    vmot = w4("vmot")
     active = (g("bcm") > 1) & np.any(np.abs(sp) + np.abs(isp) > 0, axis=1)
     if active.sum() < 20:
         raise SystemExit("fewer than 20 active control rows in the window")
@@ -131,7 +116,7 @@ def main():
         if big.sum() > 20:
             kp = float(np.sum(loop[big] * e[big]) / np.sum(e[big] ** 2))
             res("S12", "speed loop current / speed error fit [A/(rad/s)] (info)", kp, True,
-                "1.03 nominal; loose at 100 Hz, use the stand speed-step test / HF capture")
+                "0.30 nominal; loose at 100 Hz, use the stand speed-step test / HF capture")
         res("S12", "speed loop share of the current, rms [A] (info)", float(np.sqrt(np.mean(loop[active] ** 2))), True)
 
     # S13 limits.
@@ -139,11 +124,14 @@ def main():
     res("S13", "max |motor current setpoint| [A]", float(np.abs(isp).max()), np.abs(isp).max() <= lim + 0.05,
         f"limit {lim:.2f} A")
     res("S13", "torque_limited rows (any wheel)", int(np.any(tlim > 0, axis=1).sum()), True, "info")
-    if np.any(np.abs(vmot) > 0):
-        cap = voltage_cap(isp, hall)
-        over = (np.abs(vmot) - cap)[active]
-        res("S13", "motor voltage command - voltage cap model, max [V]", float(over.max()), over.max() < 0.5,
-            f"at cap ({'>'}cap-0.2 V) {100 * (over > -0.2).mean():.1f} % of rows")
+    # Anything that holds the voltage too low shows up as measured current falling
+    # short of the setpoint once the wheel turns.
+    imeas = w4("i_meas")
+    moving = active[:, None] & (np.abs(isp) > 0.5) & (np.abs(hall) > 10.0)
+    if moving.sum() > 20:
+        ratio = float(np.median(imeas[moving] / np.abs(isp[moving])))
+        res("S13", "measured / setpoint current, |I| > 0.5 A, |w| > 10 rad/s (median)", ratio,
+            0.8 < ratio < 1.2, f"n={int(moving.sum())}")
     merr = w4("merr")
     res("S13", "motor master_error rows", int(np.any(merr > 0, axis=1).sum()), not np.any(merr > 0))
 

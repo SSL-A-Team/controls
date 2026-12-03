@@ -63,8 +63,7 @@ for w in WHEELS:
             [(f"{w}.current_ff", "FF (accel_u)"), (f"{w}.current_setpoint", "setpoint"),
              (f"{w}.current_loop", "speed loop"), (f"{w}.current_measured", "measured |I|")]),
         add(f"{w}_volt", f"{w} S13 voltage [V]",
-            [(f"{w}.voltage_cmd", "command"), (f"{w}.voltage_cap", "cap model"),
-             (f"{w}.voltage_cap_margin", "margin")]),
+            [(f"{w}.voltage_cmd", "command")]),
     ]))
 
 layout = {"configById": configs, "globalVariables": {"robot": 0, "team": "blue"}, "userNodes": {},

@@ -29,6 +29,8 @@ def add_common_args(ap):
     ap.add_argument("--heading-ref", type=float, required=True,
                     help="absolute heading (rad) the tests' +/-95 deg limit is measured from")
     ap.add_argument("--out", type=str, default="/tmp/calib.npz", help="telemetry recording path")
+    ap.add_argument("--amax", type=float, default=3.0,
+                    help="linear accel limit of the test moves (m/s^2); lower it if the wheels slip on the floor")
 
 
 def test_cmd(script, args, *extra):
@@ -37,10 +39,11 @@ def test_cmd(script, args, *extra):
             f"--home={args.home}", "--heading-ref", str(args.heading_ref), *map(str, extra)]
 
 
-def move(args, dx, dy, dtheta_deg=0.0, amax=3.0):
+def move(args, dx, dy, dtheta_deg=0.0, amax=None):
     """Out-and-back position move from home (small_move_test)."""
+    amax = getattr(args, "amax", 3.0) if amax is None else amax
     return test_cmd("small_move_test", args, "--dx", dx, "--dy", dy, "--dtheta-deg", dtheta_deg,
-                    "--amax", amax, "--alphamax", 10, "--vmax", 3.0, "--wmax", 3.0,
+                    "--amax", amax, "--alphamax", 10.0 * amax / 3.0, "--vmax", 3.0, "--wmax", 3.0,
                     "--cycles", 1, "--hold", 1.5)
 
 
@@ -80,22 +83,36 @@ def wheels(g, field):
 
 
 def set_param(robot, pid, values):
-    """Set a firmware radio parameter (live, until the next reboot). values: 'a,b,...'"""
+    """Set a firmware radio parameter (live, until the next reboot). values: 'a,b,...'
+    The service reply can be lost on the radio even when the write was applied, so a
+    timed-out or failed call is checked by reading the parameter back."""
+    want = [float(v) for v in str(values).split(",")]
     for _ in range(10):
-        r = subprocess.run(["ros2", "service", "call", "/set_firmware_param", "ateam_msgs/srv/SetFirmwareParameter",
-                            f"{{robot_id: {robot}, parameter_id: {pid}, data: [{values}]}}"],
-                           capture_output=True, text=True, timeout=30)
-        if "success=True" in r.stdout:
+        try:
+            r = subprocess.run(["ros2", "service", "call", "/set_firmware_param",
+                                "ateam_msgs/srv/SetFirmwareParameter",
+                                f"{{robot_id: {robot}, parameter_id: {pid}, data: [{values}]}}"],
+                               capture_output=True, text=True, timeout=30)
+            if "success=True" in r.stdout:
+                return True
+        except subprocess.TimeoutExpired:
+            pass
+        got = get_param(robot, pid, tries=2)
+        if got is not None and len(got) == len(want) and np.allclose(got, want, rtol=1e-4, atol=1e-6):
             return True
         time.sleep(1.0)
     return False
 
 
-def get_param(robot, pid):
-    for _ in range(10):
-        r = subprocess.run(["ros2", "service", "call", "/get_firmware_param", "ateam_msgs/srv/GetFirmwareParameter",
-                            f"{{robot_id: {robot}, parameter_id: {pid}}}"],
-                           capture_output=True, text=True, timeout=30)
+def get_param(robot, pid, tries=10):
+    for _ in range(tries):
+        try:
+            r = subprocess.run(["ros2", "service", "call", "/get_firmware_param",
+                                "ateam_msgs/srv/GetFirmwareParameter",
+                                f"{{robot_id: {robot}, parameter_id: {pid}}}"],
+                               capture_output=True, text=True, timeout=30)
+        except subprocess.TimeoutExpired:
+            continue
         if "success=True" in r.stdout:
             inside = r.stdout.split("data=[", 1)[1].split("]", 1)[0]
             return [float(x) for x in inside.split(",") if x.strip()]

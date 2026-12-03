@@ -327,22 +327,6 @@
           "color": "#1f77b4",
           "showLine": true,
           "label": "command"
-        },
-        {
-          "value": "/analysis_stages.front_left.voltage_cap",
-          "enabled": true,
-          "timestampMethod": "headerStamp",
-          "color": "#ff7f0e",
-          "showLine": true,
-          "label": "cap model"
-        },
-        {
-          "value": "/analysis_stages.front_left.voltage_cap_margin",
-          "enabled": true,
-          "timestampMethod": "headerStamp",
-          "color": "#2ca02c",
-          "showLine": true,
-          "label": "margin"
         }
       ],
       "showXAxisLabels": true,
@@ -475,22 +459,6 @@
           "color": "#1f77b4",
           "showLine": true,
           "label": "command"
-        },
-        {
-          "value": "/analysis_stages.back_left.voltage_cap",
-          "enabled": true,
-          "timestampMethod": "headerStamp",
-          "color": "#ff7f0e",
-          "showLine": true,
-          "label": "cap model"
-        },
-        {
-          "value": "/analysis_stages.back_left.voltage_cap_margin",
-          "enabled": true,
-          "timestampMethod": "headerStamp",
-          "color": "#2ca02c",
-          "showLine": true,
-          "label": "margin"
         }
       ],
       "showXAxisLabels": true,
@@ -623,22 +591,6 @@
           "color": "#1f77b4",
           "showLine": true,
           "label": "command"
-        },
-        {
-          "value": "/analysis_stages.back_right.voltage_cap",
-          "enabled": true,
-          "timestampMethod": "headerStamp",
-          "color": "#ff7f0e",
-          "showLine": true,
-          "label": "cap model"
-        },
-        {
-          "value": "/analysis_stages.back_right.voltage_cap_margin",
-          "enabled": true,
-          "timestampMethod": "headerStamp",
-          "color": "#2ca02c",
-          "showLine": true,
-          "label": "margin"
         }
       ],
       "showXAxisLabels": true,
@@ -771,22 +723,6 @@
           "color": "#1f77b4",
           "showLine": true,
           "label": "command"
-        },
-        {
-          "value": "/analysis_stages.front_right.voltage_cap",
-          "enabled": true,
-          "timestampMethod": "headerStamp",
-          "color": "#ff7f0e",
-          "showLine": true,
-          "label": "cap model"
-        },
-        {
-          "value": "/analysis_stages.front_right.voltage_cap_margin",
-          "enabled": true,
-          "timestampMethod": "headerStamp",
-          "color": "#2ca02c",
-          "showLine": true,
-          "label": "margin"
         }
       ],
       "showXAxisLabels": true,

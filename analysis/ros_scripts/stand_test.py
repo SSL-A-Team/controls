@@ -34,6 +34,7 @@ feed-forward) and restores it at the end.
 from __future__ import annotations
 
 import argparse
+import math
 import subprocess
 import sys
 import threading
@@ -52,15 +53,19 @@ X, Y, W = (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)
 
 class Limits:
     wheel_current = 6.8     # A, |current setpoint| (wheel firmware clamps at 6.65 A)
-    wheel_current_meas = 6.8  # A, mean measured current
+    wheel_current_meas = 7.5  # A, mean measured current (sense ripples ~+-0.4 A at the 6.65 A clamp)
     wheel_speed = 70.0      # rad/s, encoder (~2.1 m/s at the wheel)
     telem_stale_s = 0.4
     vision_move_m = 0.05    # robot seen by vision and moved: it is off the stand
+    # --floor: short open-loop pulses on the ground, tethered by vision
+    floor_move_m = 0.10
+    floor_turn_rad = 0.52
+    floor_vision_stale_s = 0.5
 
 
-def sequence(test, level, accel_level, w_level, pulse):
+def sequence(test, level, accel_level, w_level, pulse, settle=1.0):
     """[(name, mode, vector, duration s)], mode 'vel' or 'acc' (local frame)."""
-    seq = [("settle", "vel", (0, 0, 0), 1.0)]
+    seq = [("settle", "vel", (0, 0, 0), settle)]
     if test == "kinematics":
         for name, axis, lv in (("+x", X, level), ("-x", X, -level), ("+y", Y, level), ("-y", Y, -level),
                                ("+w", W, w_level), ("-w", W, -w_level)):
@@ -99,7 +104,9 @@ def run(args):
     from common import set_param
     from telem_record import COLUMNS, MOTORS, telem_row
 
-    seq = sequence(args.test, args.level, args.accel, args.w, args.pulse)
+    if args.floor and args.test != "accel":
+        raise SystemExit("--floor only runs the open-loop accel pulses")
+    seq = sequence(args.test, args.level, args.accel, args.w, args.pulse, args.settle)
     if any(m == "vel" and v[2] != 0 for _, m, v, _ in seq) and not args.bypass & W_FB_BIT:
         raise SystemExit("w-axis velocity commands on the stand need the angular feedback bypassed "
                          "(stage-test firmware, --bypass 32)")
@@ -119,6 +126,7 @@ def run(args):
             self.tripped = None
             self.last_telem = None
             self.vision0 = None
+            self.last_vision = None
             self.create_timer(0.01, self.on_timer)
 
         def trip(self, why):
@@ -131,6 +139,8 @@ def run(args):
             self.last_telem = time.monotonic()
             row = telem_row(m)
             self.rows.append(row + [float(self.seg)] + list(self.cmd[1] if self.cmd else (np.nan,) * 3))
+            if m.body_control_telemetry.vision_update:
+                self.last_vision = time.monotonic()
             if self.cmd is None or self.tripped:
                 return
             i_sp = np.array([abs(getattr(m, n).current_telemetry.current_setpoint_ma) for n in MOTORS]) / 1e3
@@ -138,10 +148,17 @@ def run(args):
             i_meas = np.array([np.mean(s) if s else 0.0 for s in samples]) / 1e3
             wv = np.array([abs(getattr(m, n).velocity_telemetry.wheel_vel_rads) for n in MOTORS])
             b = m.body_control_telemetry
+            if args.floor and self.last_vision is not None \
+                    and time.monotonic() - self.last_vision > Limits.floor_vision_stale_s:
+                self.trip("vision stale (floor test needs vision)")
             if b.vision_update:
-                vp = np.array(b.vision_pos[:2])
+                vp = np.array(b.vision_pos[:3])
                 self.vision0 = vp if self.vision0 is None else self.vision0
-                if np.linalg.norm(vp - self.vision0) > Limits.vision_move_m:
+                if args.floor:
+                    turn = abs(math.remainder(vp[2] - self.vision0[2], 2 * math.pi))
+                    if np.linalg.norm(vp[:2] - self.vision0[:2]) > Limits.floor_move_m or turn > Limits.floor_turn_rad:
+                        self.trip(f"left the floor tether ({vp}, start {self.vision0})")
+                elif np.linalg.norm(vp[:2] - self.vision0[:2]) > Limits.vision_move_m:
                     self.trip(f"vision sees the robot moving ({vp}); is it on the stand?")
             if i_sp.max() > Limits.wheel_current:
                 self.trip(f"wheel current setpoint {i_sp}")
@@ -192,13 +209,20 @@ def run(args):
             print(f"wheel speed loop: {ros_param('get')} (was {prev_loop})")
         if args.bypass and not set_param(args.robot, 10, float(args.bypass)):
             raise SystemExit("could not set the bypass mask (param 10): is the stage-test firmware flashed?")
-        input(f"\nrobot {args.robot} on the stand, wheels free? test '{args.test}', "
+        where = "on the floor, tethered (vision on)" if args.floor else "on the stand, wheels free"
+        input(f"\nrobot {args.robot} {where}? test '{args.test}', "
               f"{sum(s[3] for s in seq):.0f} s. ENTER to start, Ctrl-C to abort ")
         end = time.monotonic() + 3.0
         while node.last_telem is None and time.monotonic() < end:
             time.sleep(0.01)
         if node.last_telem is None:
             raise SystemExit("no extended telemetry")
+        if args.floor:
+            end = time.monotonic() + 3.0
+            while node.last_vision is None and time.monotonic() < end:
+                time.sleep(0.01)
+            if node.last_vision is None:
+                raise SystemExit("no vision (the floor test is tethered by vision)")
         for i, (name, mode, v, dur) in enumerate(seq):
             if node.tripped:
                 break
@@ -286,9 +310,15 @@ def main():
     ap.add_argument("--accel", type=float, default=1.0,
                     help="open-loop linear accel pulse (m/s^2; w uses 10x in rad/s^2)")
     ap.add_argument("--pulse", type=float, default=0.3, help="accel pulse length (s)")
+    ap.add_argument("--settle", type=float, default=1.0,
+                    help="zero-velocity settle before the sequence (s); 3.9 puts the first pulse inside the "
+                         "1 kHz stage capture (starts 3.8 s after the motors enable)")
     ap.add_argument("--limit-acc", type=float, default=3.0, help="trajectory accel limit for velocity tests")
     ap.add_argument("--bypass", type=int, default=0)
     ap.add_argument("--wheel-loop", choices=["keep", "on", "off"], default="keep")
+    ap.add_argument("--floor", action="store_true",
+                    help="robot on the floor: vision tether (0.10 m, 30 deg from the start) instead of the stand check; "
+                         "open-loop accel pulses only")
     ap.add_argument("--out", default="analysis/data/stand")
     ap.add_argument("--analyze", default=None, help="analyze a saved stand_test npz instead of running")
     args = ap.parse_args()
