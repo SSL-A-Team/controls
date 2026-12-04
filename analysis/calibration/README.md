@@ -1,5 +1,9 @@
 # Calibration routines
 
+For the full step-by-step setup of a new robot or vision setup (flashing, checks,
+these calibrations, acceptance, reference values) see `ROBOT_BRINGUP.md` in the
+firmware repo root. This file details the scripts.
+
 Each script drives the robot through tether-safe test moves (the `ros_scripts` tests
 and their safety monitor), records telemetry, and prints the value to use.
 To roll out a value, set the firmware constant listed below and flash **all** robots.
@@ -13,11 +17,15 @@ to compare them before you commit a number.
 | Linear output efficiency, Coulomb friction | robot | `efficiency_friction.py` | `DEFAULT_PHYS_EFFICIENCY_XY`, `DEFAULT_PHYS_COULOMB_XY` (`defaults.rs`) | 0.72, 3.97 N (robot 2, Dec 2: fit 0.90 / 3.97 N; 0.72 tracked best in A/B) |
 | Encoder (wheel velocity response) model | robot | `encoder_model_fit.py` | `ENC_MODEL_K`, `ENC_MODEL_T` (`control-board/src/motion/params/controller_params.rs`) | K 1.0 / 0.95, T 0.05 / 0.095 s per m/s (untuned starting point) |
 
-Checks (no value to set): `vision_age_smoke.py` checks that the reported vision age
-(`vision_insert_age_us`) is plausible; see the controller test plan
-(`CONTROLS_TEST_PLAN.md` in the firmware repo) for when to run it.
+Checks (no value to set):
 
-All current values were measured on robot 2 (Nov 12-13 2026) and are used for every robot.
+- `imu_rest_check.py`: gyro bias, noise and drift at rest (recalibrate the IMU if it fails).
+- `vision_age_smoke.py`: the reported vision age (`vision_insert_age_us`) is plausible.
+- `move_set_check.py`: acceptance move set (forward / sideways / diagonal + 90° at
+  `--amax` levels): tracking, time to 5 mm, final error, `torque_limited`, trips.
+
+All current values were measured on robot 2 (Nov 12-13 and Dec 2 2026) and are used
+for every robot.
 
 Not calibrated by these scripts:
 
@@ -50,7 +58,8 @@ Not calibrated by these scripts:
 
 Every script takes `--home=x,y,theta` (an absolute position to move from and return to)
 and `--heading-ref theta` (the heading the ±95° limit is measured from, normally the
-home heading), plus `-r ROBOT_ID` (default 2). Examples below use home (0, 0, π).
+home heading), plus `-r ROBOT_ID` (default 2) and `--amax` (default 3 m/s²; use 1.5 on
+carpet, where 3 m/s² slips the wheels). Examples below use home (0, 0, π).
 A script run takes 1-3 minutes; each validation candidate takes about 1 minute per repeat.
 
 ## Order
@@ -93,13 +102,13 @@ mean offset; a constant offset points at a bias, not R. Set the two variances
 ```
 python3 analysis/calibration/efficiency_friction.py --home=0,0,3.14 --heading-ref 3.14
 python3 analysis/calibration/efficiency_friction.py --home=0,0,3.14 --heading-ref 3.14 \
-    --skip-fit --validate 4.5,0,0.1,0,0.75,0.8 3.9,0,0.1,0,0.75,0.8
+    --skip-fit --validate 3.97,0,0.097,0,0.72,0.72 3.97,0,0.097,0,0.90,0.72
 ```
 
 The fit uses forward, sideways and diagonal moves:
 `m·a = efficiency·F_motor − k(direction)·coulomb`. Efficiency transfers directly. The
-fitted Coulomb force covers only what the model captures: on robot 2 it fits 3.7-3.9 N,
-but 4.5 N tracked as well or better. So validate it. `--validate` sets each
+fitted Coulomb force covers only what the model captures, so validate it (on robot 2,
+Dec 2: fit 3.97 N / 0.90; 3.97 N with efficiency 0.72 tracked best). `--validate` sets each
 `PHYS_FRICTION_MODEL` candidate
 (`coulomb_lin, viscous_lin, coulomb_ang, viscous_ang, efficiency_lin, efficiency_ang`)
 and reports trajectory tracking over the move set; use the default `--repeats 2` or
@@ -107,8 +116,9 @@ more, and treat differences under ~1 mm as noise.
 
 ## Rolling out
 
-1. Edit the constants above, then build and flash every robot:
-   `nix develop --command make control-board--control`, then flash each robot.
+1. Edit the constants above, then build and flash every robot from the firmware root:
+   `nix develop --command make control-board--control--run` (flash through `make` so
+   the motor board images are updated too).
 2. Spot-check one robot with the regression tests (`ros_scripts/small_move_test.py`,
    `replan_test.py`, `theta_ramp_test.py`).
 
