@@ -1,0 +1,21 @@
+{
+  "_doc": "Untethered test areas for the TDP 2027 motion experiments, in vision/field coordinates (m, deg). Used by `config.py area NAME`: the kenobi play's target area and abort box, and TDP_AREA for the ROS test scripts' safety monitor. heading_deg is the default robot heading for home poses. Vision always reports the full field, including when testing on the patch.",
+  "field": {
+    "center_x_m": 0.0,
+    "center_y_m": 0.0,
+    "length_m": 4.47,
+    "width_m": 2.615,
+    "yaw_deg": 0.0,
+    "heading_deg": 180.0,
+    "note": "lab field, measured to the lines (4470 x 2615 mm)"
+  },
+  "patch": {
+    "center_x_m": -0.515,
+    "center_y_m": 0.0,
+    "length_m": 1.03,
+    "width_m": 1.32,
+    "yaw_deg": 0.0,
+    "heading_deg": 180.0,
+    "note": "Test patch, 2026-12-05: vision-processor GUI (~/.config/rcssl/vision-processor-gui/vision.yml) runs a half_field layout of a 2060 x 1320 mm field (boundary 300 mm) with only camera 0, so the usable area is the -x half inside the lines: x in [-1.03, 0], y in [-0.66, 0.66]. Field-axis aligned. The -x defense area (290 x 570 mm) is at x = -1.03. Re-derive if the vision field changes."
+  }
+}
