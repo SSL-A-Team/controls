@@ -1,10 +1,18 @@
 """Record a field-scale test (kenobi's TdpMotionPlay, or anything else driving the robot)
 for fig_field.py: extended telemetry plus the motion command the robot was sent.
 
-Unlike telem_record.py this keeps the trajectory, the body accel before/after the
-current budget, the IMU accelerometer, and the commanded target and limits, which is
-what segmenting moves and measuring achieved acceleration need. Same npz layout
-(data + columns), so calibration/common.load() reads it.
+Unlike telem_record.py this keeps the IMU accelerometer and the commanded target and
+limits, which is what segmenting moves and measuring achieved acceleration need. Same npz
+layout (data + columns), so calibration/common.load() reads it.
+
+Column names are kept from the model-search version so the fig_* scripts read recordings
+from both stacks. On controls-simplify:
+  acc_u   accel_u: acceleration the wheel torques are computed from (friction
+          compensation included, after current limiting), robot frame
+  acc_ff  same as acc_u (model-search: accel after the budget incl. friction; acc_u
+          there was before friction compensation)
+  traj_a  traj_accel: planned feed-forward acceleration, robot frame (new; NaN in
+          model-search recordings)
 
     python3 analysis/tdp/field_record.py -r 2 --out analysis/data/tdp/field_star_shipped_r2.npz
     (Ctrl-C to stop, or --duration)
@@ -28,7 +36,7 @@ MOTOR_FIELDS = ("enc", "vel_sp", "i_sp", "i_meas", "tlim", "vbus")
 V3 = lambda p: [f"{p}_x", f"{p}_y", f"{p}_w"]  # noqa: E731
 COLUMNS = (["t_host", "t_robot", "gyro", "imu_ax", "imu_ay", "vis_x", "vis_y", "vis_th", "vis_upd",
             "vis_age", "vis_old", "x", "y", "th", "vx_l", "vy_l", "vw_l", "bcm"]
-           + V3("traj_p") + V3("traj_v") + V3("vel_u") + V3("acc_u") + V3("acc_ff")
+           + V3("traj_p") + V3("traj_v") + V3("vel_u") + V3("acc_u") + V3("acc_ff") + V3("traj_a")
            + [f"{f}{i}" for i in range(4) for f in MOTOR_FIELDS]
            + ["cmd_mode", "cmd_x", "cmd_y", "cmd_th", "cmd_vmax", "cmd_amax", "cmd_wmax", "cmd_alphamax"])
 
@@ -53,12 +61,14 @@ def telemetry_row(m, t_host, cmd):
     """ExtendedTelemetry (+ the latest command's cmd_* fields) -> one row of COLUMNS.
     Shared with bag2npz.py so live recordings and bag conversions are identical."""
     b = m.body_control_telemetry
-    row = [t_host, ((m.timestamp_us_hi << 32) | m.timestamp_us_lo) * 1e-6, v3(b.imu_gyro)[2],
-           *v3(b.imu_accel)[:2], *v3(b.vision_pose), float(b.vision_update),
+    imu_a = [float(v) for v in list(b.imu_accel_xy)[:2]]
+    imu_a += [float("nan")] * (2 - len(imu_a))
+    row = [t_host, ((m.timestamp_us_hi << 32) | m.timestamp_us_lo) * 1e-6, float(b.imu_gyro_w),
+           *imu_a, *v3(b.vision_pos), float(b.vision_update),
            b.vision_insert_age_us * 1e-6, float(b.vision_old),
-           *v3(b.kf_body_pos_estimate), *v3(b.kf_body_vel_estimate), float(b.body_control_mode),
-           *v3(b.body_traj_pos), *v3(b.body_traj_vel), *v3(b.body_vel_u), *v3(b.body_accel_u),
-           *v3(b.body_accel_u_fric_comp)]
+           *v3(b.pos_est), *v3(b.vel_est), float(b.body_control_mode),
+           *v3(b.traj_pos), *v3(b.traj_vel), *v3(b.vel_u), *v3(b.accel_u),
+           *v3(b.accel_u), *v3(b.traj_accel)]
     for name in MOTORS:
         mot = getattr(m, name)
         c, v = mot.current_telemetry, mot.velocity_telemetry

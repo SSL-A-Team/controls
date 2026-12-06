@@ -1,9 +1,14 @@
 """Shared helpers for the TDP 2027 figure scripts.
 
-* A numpy mirror of the firmware's robot model and feed-forward current budget
-  (ateam-controls/src/robot_model.rs, control-board/src/motion/body_controller.rs,
-  control_context.rs::feasible_linear_accel). Keep the constants below in sync with
-  defaults.rs / controller_params.rs if they change.
+* A numpy mirror of the firmware's robot model, feed-forward current limits and thermal
+  limit, for two firmware stacks. TDP_STACK selects the constants (default
+  controls-simplify):
+    simplify      dev/nick/controls-simplify: step Coulomb friction, per-wheel FF clamp
+                  6.63 A, no planner cap, I2t only on the motor board (main.h)
+    model-search  dev/nick/model-search: friction ramps, direction-preserving FF budget
+                  (3.5 A, thermally derated to 1.9 A), planner cap 0.9 x feasible,
+                  control-board I2t mirror (wheel_thermal.rs)
+  Keep the constants below in sync with defaults.rs / controller_params.rs / main.h.
 * Column layout of the small_move_test logs and of telem_record recordings.
 * Matplotlib style sized for the LNCS/LNAI text block (12.2 cm wide).
 """
@@ -12,6 +17,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from pathlib import Path
 
 import numpy as np
@@ -23,15 +29,37 @@ ALPHA, BETA = math.pi / 6, math.pi / 4  # DEFAULT_PHYS_ALPHA / BETA
 L_M, R_M = 0.0814, 0.030                # DEFAULT_PHYS_L / R
 MASS, IZ = 2.7, 0.008                   # DEFAULT_PHYS_MASS / IZ
 KT = 0.0335                             # DEFAULT_PHYS_MOTOR_TORQUE_CONSTANT (N m / A)
-COULOMB_XY, COULOMB_W = 4.5, 0.1        # DEFAULT_PHYS_COULOMB_XY / W
-EFF_XY, EFF_W = 0.75, 0.8               # DEFAULT_PHYS_EFFICIENCY_XY / W
-FRICTION_XY_RAMP_MPS, FRICTION_W_RAMP_RADPS = 0.05, 0.2
 
-# controller_params.rs, wheel_thermal.rs, control_context.rs
-FF_LIMIT_A = 3.5                 # WHEEL_FF_CURRENT_LIMIT_A
-FF_DERATED_A = 1.9               # FF_CONTINUOUS_CURRENT_A
-FEASIBLE_ACCEL_MARGIN = 0.9
-MIN_PLANNED_ACCEL_LINEAR = 0.3
+STACKS = {
+    "simplify": dict(
+        COULOMB_XY=3.97, COULOMB_W=0.097,           # defaults.rs
+        EFF_XY=0.72, EFF_W=0.72,
+        # robot_model.rs: step friction above FRICTION_XY/W_MIN_SPEED (no ramp)
+        FRICTION_XY_RAMP_MPS=0.0, FRICTION_W_RAMP_RADPS=0.0,
+        FRICTION_XY_MIN_MPS=0.01, FRICTION_W_MIN_RADPS=0.01,
+        FF_LIMIT_A=6.63,                            # control_task.rs per-wheel FF clamp
+        FF_DERATED_A=2.124,                         # main.h MAX_CURR_WHEEL_NOT_TURNING (I2t spent)
+        FEASIBLE_ACCEL_MARGIN=1.0,                  # no capability-aware planner cap
+        MIN_PLANNED_ACCEL_LINEAR=0.0,
+        MOTOR_CONTINUOUS_A=2.124, MOTOR_I2T_BUDGET_A2S=11.3,  # main.h
+        THERMAL_BUDGET_FRACTION=1.0, THERMAL_DERATE_START=1.0,  # all-or-nothing at the budget
+    ),
+    "model-search": dict(
+        COULOMB_XY=4.5, COULOMB_W=0.1, EFF_XY=0.75, EFF_W=0.8,
+        FRICTION_XY_RAMP_MPS=0.05, FRICTION_W_RAMP_RADPS=0.2,
+        FRICTION_XY_MIN_MPS=0.0, FRICTION_W_MIN_RADPS=0.0,
+        FF_LIMIT_A=3.5,                  # WHEEL_FF_CURRENT_LIMIT_A
+        FF_DERATED_A=1.9,                # FF_CONTINUOUS_CURRENT_A
+        FEASIBLE_ACCEL_MARGIN=0.9,
+        MIN_PLANNED_ACCEL_LINEAR=0.3,
+        MOTOR_CONTINUOUS_A=2.16, MOTOR_I2T_BUDGET_A2S=11.3,  # wheel_thermal.rs
+        THERMAL_BUDGET_FRACTION=0.8, THERMAL_DERATE_START=0.75,
+    ),
+}
+STACK = os.environ.get("TDP_STACK", "simplify")
+if STACK not in STACKS:
+    raise SystemExit(f"TDP_STACK={STACK!r}: one of {', '.join(STACKS)}")
+globals().update(STACKS[STACK])
 
 WHEEL_NAMES = ("FL", "BL", "BR", "FR")
 
@@ -67,11 +95,14 @@ def friction_force(v_local, coulomb_xy=COULOMB_XY, coulomb_w=COULOMB_W):
     vx, vy, w = v_local
     s = math.hypot(vx, vy)
     fx = fy = 0.0
-    if s > 0:
+    if s > FRICTION_XY_MIN_MPS:
         d = np.array([vx, vy]) / s
-        c = min(s / FRICTION_XY_RAMP_MPS, 1.0) * coulomb_xy * k_dir(d)
-        fx, fy = d * c
-    tz = math.copysign(min(abs(w) / FRICTION_W_RAMP_RADPS, 1.0) * coulomb_w, w) if w else 0.0
+        ramp = min(s / FRICTION_XY_RAMP_MPS, 1.0) if FRICTION_XY_RAMP_MPS > 0 else 1.0
+        fx, fy = d * ramp * coulomb_xy * k_dir(d)
+    tz = 0.0
+    if abs(w) > FRICTION_W_MIN_RADPS:
+        ramp = min(abs(w) / FRICTION_W_RAMP_RADPS, 1.0) if FRICTION_W_RAMP_RADPS > 0 else 1.0
+        tz = math.copysign(ramp * coulomb_w, w)
     return np.array([fx, fy, tz])
 
 
@@ -121,14 +152,14 @@ def budget_per_wheel_clip(i_fric, i_accel, limits):
     return np.clip(i_fric + i_accel, -limits, limits)
 
 
-MOTOR_CONTINUOUS_A, MOTOR_I2T_BUDGET_A2S = 2.16, 11.3  # wheel_thermal.rs
-THERMAL_BUDGET_FRACTION, THERMAL_DERATE_START = 0.8, 0.75
-
-
-def thermal_replay(t, currents, peak=FF_LIMIT_A):
-    """Replay the control board's WheelThermalBudget (wheel_thermal.rs) on logged wheel
-    currents (N, 4). Returns (used fraction (N, 4), FF limit A (N, 4)). The firmware
-    integrates the applied current every 1 ms; at 100 Hz telemetry this is approximate."""
+def thermal_replay(t, currents, peak=None):
+    """Replay the thermal limit on logged wheel currents (N, 4). Returns (used fraction
+    (N, 4), current limit A (N, 4)). simplify: the motor board's I2t (main.c
+    update_current_i2t): limit drops to the continuous current while the budget is spent.
+    model-search: the control board's WheelThermalBudget (wheel_thermal.rs), derating the
+    FF limit linearly. The firmware integrates every 1 ms; at 100 Hz telemetry this is
+    approximate."""
+    peak = FF_LIMIT_A if peak is None else peak
     budget = THERMAL_BUDGET_FRACTION * MOTOR_I2T_BUDGET_A2S
     start = THERMAL_DERATE_START * budget
     cont = min(FF_DERATED_A, peak)
@@ -137,7 +168,7 @@ def thermal_replay(t, currents, peak=FF_LIMIT_A):
     dts = np.diff(t, prepend=t[0])
     for k, (dt, i) in enumerate(zip(dts, np.asarray(currents, float))):
         used = np.clip(used + (i ** 2 - MOTOR_CONTINUOUS_A ** 2) * min(max(dt, 0.0), 0.1), 0.0, budget)
-        frac = np.clip((used - start) / (budget - start), 0.0, 1.0)
+        frac = (used >= budget).astype(float) if budget <= start else np.clip((used - start) / (budget - start), 0.0, 1.0)
         used_out[k], lim_out[k] = used / budget, peak + (cont - peak) * frac
     return used_out, lim_out
 
