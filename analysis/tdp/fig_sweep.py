@@ -55,6 +55,22 @@ def summarize(doc, metric, move_filter):
     return out
 
 
+def candidate_order(doc, summary):
+    """Labels in the order given by --candidate on the sweep command line. sweep.py
+    shuffles run order per repeat, so first-seen order in 'runs' is arbitrary."""
+    order = []
+    for meta in doc.get("meta", []):
+        argv = meta.get("argv", [])
+        for i, a in enumerate(argv):
+            spec = argv[i + 1] if a == "--candidate" and i + 1 < len(argv) else (
+                a.split("=", 1)[1] if a.startswith("--candidate=") else None)
+            if spec is not None:
+                label = spec.partition(":")[0]
+                if label in summary and label not in order:
+                    order.append(label)
+    return order + [l for l in summary if l not in order]
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("json", nargs="+")
@@ -74,7 +90,7 @@ def main():
     for ax, metric in zip(axs[0], args.metric):
         for si, (doc, name) in enumerate(zip(docs, names)):
             s = summarize(doc, metric, args.moves)
-            labels = list(s)
+            labels = candidate_order(doc, s)
             x = np.arange(len(labels)) + (si - (len(docs) - 1) / 2) * 0.12
             m = [s[l][0] for l in labels]
             e = [s[l][1] for l in labels]

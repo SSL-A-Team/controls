@@ -84,7 +84,8 @@ def main():
     node = PlateauTest(args)
     ex = SingleThreadedExecutor()
     ex.add_node(node)
-    threading.Thread(target=ex.spin, daemon=True).start()
+    spin_thread = threading.Thread(target=ex.spin, daemon=True)
+    spin_thread.start()
     results = []
     try:
         end = time.monotonic() + 10
@@ -149,7 +150,10 @@ def main():
         np.savez(f, data=np.array(node.log, dtype=object), results=np.array(results, dtype=object),
                  tripped=str(node.tripped))
         node.get_logger().info(f"saved {f}; tripped={node.tripped}")
+        # Join the spin thread before teardown; a daemon thread still inside rclpy at
+        # interpreter exit is killed via pthread_exit and aborts the process.
         ex.shutdown()
+        spin_thread.join(timeout=2.0)
         node.destroy_node()
         rclpy.shutdown()
     return 0 if node.tripped is None else 2

@@ -161,11 +161,17 @@ def cmd_snapshot(args):
     """Firmware radio params are not ROS params, so /parameter_events in a bag never sees
     them: record them (and the stack's settings) explicitly."""
     snap = {"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "unix_time": time.time(), "robots": {}}
-    try:
-        # --no-daemon: a freshly started ROS 2 daemon can still be discovering and miss nodes
-        nodes = run(["ros2", "node", "list", "--no-daemon", "--spin-time", "2"]).split()
-    except (SystemExit, subprocess.TimeoutExpired):
-        nodes = []
+    # --no-daemon: a freshly started ROS 2 daemon can still be discovering and miss nodes.
+    # Discovery is still flaky (a 2 s listing sometimes misses running nodes), so retry
+    # until the bridge shows up.
+    nodes = []
+    for _ in range(4):
+        try:
+            nodes = run(["ros2", "node", "list", "--no-daemon", "--spin-time", "2"]).split()
+        except (SystemExit, subprocess.TimeoutExpired):
+            nodes = []
+        if "/radio_bridge" in nodes:
+            break
     bridge_up = "/radio_bridge" in nodes  # get_param retries ~10 s per call: skip without it
     for robot in args.robots:
         snap["robots"][str(robot)] = {name: (get_param(robot, pid) if bridge_up else None)

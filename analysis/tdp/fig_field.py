@@ -144,7 +144,7 @@ def main():
     ax.set_theta_zero_location("N")
     ax.set_rlabel_position(112)
     ax.set_title("acceleration vs direction (m/s$^2$)\nrobot frame, forward up; x = planned", pad=10)
-    fig.legend(loc="outside lower center", ncol=2)
+    tc.legend_below(fig, ncol=2)
     tc.save(fig, args.out, f"{args.name_prefix}field_accel_polar")
 
     # deviation vs direction
@@ -162,7 +162,7 @@ def main():
     for ax in axs:
         ax.set_xlabel("direction in robot frame (deg)")
         ax.set_xticks(range(0, 361, 90))
-    fig.legend(*axs[0].get_legend_handles_labels(), loc="outside lower center", ncol=len(runs))
+    tc.legend_below(fig, *axs[0].get_legend_handles_labels(), ncol=len(runs))
     tc.save(fig, args.out, f"{args.name_prefix}field_deviation")
 
     # paths

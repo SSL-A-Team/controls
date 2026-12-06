@@ -24,7 +24,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 import tdp_common as tc  # noqa: E402
 
 
-def collect(paths, kind):
+def collect(paths, kind, max_detect_wheel_vel=float("inf")):
     """-> rows (kind, dir_deg or 'w', force N (linear, along motion) or torque N m)."""
     rows = []
     for p in paths:
@@ -33,6 +33,11 @@ def collect(paths, kind):
             r = dict(r)
             if kind == "breakaway" and r.get("breakaway_accel") is None:
                 continue  # never broke away before --max-accel
+            wv = r.get("wheel_vel")
+            if kind == "breakaway" and wv is not None and np.max(np.abs(wv)) > max_detect_wheel_vel:
+                print(f"skip breakaway {p} dir {r['dir']} sign {r['sign']:+.0f}: wheels already at "
+                      f"{np.max(np.abs(wv)):.1f} rad/s when detected (late detection, force overstated)")
+                continue
             tok, sign = str(r["dir"]), float(r["sign"])
             I = np.asarray(r["currents"] if kind == "breakaway" else r["I"], float)
             F = tc.currents_to_local_force(I)
@@ -49,9 +54,12 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--breakaway", nargs="*", default=[])
     ap.add_argument("--plateau", nargs="*", default=[])
+    ap.add_argument("--max-detect-wheel-vel", type=float, default=5.0,
+                    help="drop breakaway trials whose fastest wheel exceeded this (rad/s) at detection")
     ap.add_argument("--out", default="analysis/tdp/figures")
     args = ap.parse_args()
-    rows = collect(args.breakaway, "breakaway") + collect(args.plateau, "kinetic")
+    rows = (collect(args.breakaway, "breakaway", args.max_detect_wheel_vel)
+            + collect(args.plateau, "kinetic"))
     if not rows:
         raise SystemExit("no results in the given files")
     plt = tc.lncs_style()
@@ -85,7 +93,7 @@ def main():
         ax.set_xticks(range(0, 181, 45))
     for ax in axs:  # from 0, so the spread reads relative to the force itself
         ax.set_ylim(0, ax.get_ylim()[1] * 1.05)
-    fig.legend(*axs[0].get_legend_handles_labels(), loc="outside lower center", ncol=3)
+    tc.legend_below(fig, *axs[0].get_legend_handles_labels(), ncol=3)
     axs[0].set_title("raw")
     axs[1].set_title("normalized by roller speed")
     tc.save(fig, args.out, "friction_direction")

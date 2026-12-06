@@ -51,7 +51,7 @@ trap ':' INT
 echo "recording to $OUT  (Ctrl-C to stop)"
 set +e
 ros2 bag record -s mcap --storage-preset-profile zstd_fast --qos-profile-overrides-path "$QOS" \
-    -o "$OUT" -e "$TOPICS"
+    --disable-keyboard-controls -o "$OUT" -e "$TOPICS"
 status=$?
 set -e
 trap - INT

@@ -15,7 +15,7 @@ Phases (each gives PASS / WARN / FAIL; exit code 1 on any FAIL):
   3 link (idle)   telemetry rate and gaps, radio packet loss (basic telemetry sequence
                   numbers), error flags, supply voltage
   4 parameters    read all TDP firmware parameters; set the stand values (slip comp 0,
-                  friction FF 0) and read them back
+                  friction FF 0, gyro-rate feedback VEL_K 0) and read them back
   5 motion        short BCM_LOCAL_VELOCITY segments (+x, -x, +y, -y, +w, -w, diagonal),
                   BCM_OFF between them. Per segment: wheel speed setpoints vs. the
                   kinematic model (frame, wheel order, sign), wheel tracking, currents,
@@ -67,6 +67,7 @@ from field_record import COLUMNS, command_fields, telemetry_row  # noqa: E402
 CONTROLS = HERE.parents[1]
 COL = {c: i for i, c in enumerate(COLUMNS)}
 VBUS = [COL[f"vbus{i}"] for i in range(4)]
+BENCH_BATTERY_FLAGS = ("battery_error", "battery_low", "battery_crit")
 BASIC_ERRORS = ("power_error", "power_board_error", "battery_error", "battery_low", "battery_crit",
                 "shutdown_pending", "tipped_error", "accelerometer_0_error", "accelerometer_1_error",
                 "gyroscope_0_error", "gyroscope_1_error", "motor_fl_general_error", "motor_fl_hall_error",
@@ -236,7 +237,14 @@ def link_stats(rep, node, t0, t1, phase):
         rep.add(phase, "radio packet loss (basic)", "PASS" if loss < 0.02 else "WARN" if loss < 0.1 else "FAIL",
                 f"{loss:.1%} ({lost} of {int(np.sum(steps))} sequence steps missing, {len(b)} received)")
         errs = sorted({e for x in b for e in x[2]})
-        rep.add(phase, "error flags (basic)", "FAIL" if errs else "PASS", ", ".join(errs) if errs else "none")
+        # On the bench supply the balance lead is unplugged: the power board reads ~0 V
+        # cells and flags the battery (lib-crossarch battery.rs). Expected on a stand.
+        batt = [e for e in errs if e in BENCH_BATTERY_FLAGS]
+        hard = [e for e in errs if e not in BENCH_BATTERY_FLAGS]
+        rep.add(phase, "error flags (basic)", "FAIL" if hard else "PASS", ", ".join(hard) if hard else "none")
+        if batt:
+            rep.add(phase, "battery flags (basic)", "WARN",
+                    f"{', '.join(batt)} (expected on a bench supply without the balance lead)")
     else:
         rep.add(phase, "basic telemetry", "WARN", f"only {len(b)} messages")
     vb = a[:, VBUS].mean(axis=1)
@@ -291,15 +299,16 @@ def main():
         if not args.no_bag:
             env = dict(os.environ, TDP_BAG_DIR=str(out))
             bag = subprocess.Popen(["bash", "analysis/tdp/bag.sh", "bench_smoke", str(args.robot)], cwd=CONTROLS,
-                                   env=env, stdout=open(bag_log, "w"), stderr=subprocess.STDOUT, start_new_session=True)
+                                   env=env, stdin=subprocess.DEVNULL, stdout=open(bag_log, "w"),
+                                   stderr=subprocess.STDOUT, start_new_session=True)
             end = time.monotonic() + 120
             while "recording to" not in bag_log.read_text() and bag.poll() is None and time.monotonic() < end:
                 time.sleep(0.5)
             started = "recording to" in bag_log.read_text()
             rep.add("bag", "bag.sh recording", "PASS" if started else "FAIL",
-                    bag_log.read_text().split("recording to ")[-1].split()[0] if started else f"see {bag_log}")
+                    str(bag_out_dir(bag_log)) if started else f"see {bag_log}")
             if started:
-                bag_dir = Path(bag_log.read_text().split("recording to ")[-1].split()[0])
+                bag_dir = bag_out_dir(bag_log)
                 time.sleep(2.0)  # let the recorder discover the topics
 
         # 3 link, idle
@@ -318,15 +327,18 @@ def main():
         differs = [PARAMS[p][0] for p, v in cur.items() if v and any(abs(a - b) > 1e-4 for a, b in zip(v, PARAMS[p][1]))]
         rep.add("params", "match compiled values", "WARN" if differs else "PASS",
                 f"differ: {differs} (set live earlier? reboot clears)" if differs else "all")
-        d = PARAMS[6][1]
-        stand = {19: "0", 6: fmt([0, 0, 0, 0, d[4], d[5]])}
+        d, w = PARAMS[6][1], PARAMS[16][1]
+        # Stand values: no friction FF or slip compensation (unloaded wheels only fight them),
+        # and no gyro-rate feedback VEL_K (the gyro sees no rotation on a stand, so it would add
+        # VEL_K * w_traj and triple the +-w setpoints).
+        stand = {19: "0", 6: fmt([0, 0, 0, 0, d[4], d[5]]), 16: fmt([w[0], w[1], w[2], 0])}
         changed_params = True
         ok = all(node.set_param(pid, v) for pid, v in stand.items())
         back = {pid: node.get_param(pid) for pid in stand}
         good = ok and all(back[p] and all(abs(a - float(b)) < 1e-4 for a, b in zip(back[p], v.split(",")))
                           for p, v in stand.items())
         rep.add("params", "set + read back", "PASS" if good else "FAIL",
-                "WHEEL_SLIP_COMP 0, friction FF 0 (stand values)" if good else f"wrote {stand}, read {back}")
+                "WHEEL_SLIP_COMP 0, friction FF 0, POSE_FB_W VEL_K 0 (stand values)" if good else f"wrote {stand}, read {back}")
         lat = np.array(node.param_latencies) * 1e3
         if len(lat):
             rep.add("params", "service round trip", "PASS" if np.max(lat) < 300 else "WARN",
@@ -344,7 +356,7 @@ def main():
                 rep.add("motion", "skipped", "WARN", "not confirmed")
             else:
                 node.motion_active = True
-                seg_times = []
+                seg_times, rough_err, rough_cur = [], [], []
                 for name, twist, dur in segs:
                     if node.tripped:
                         break
@@ -383,6 +395,22 @@ def main():
                             f"{'' if sp_ok else ' MISMATCH'}; wheels {np.round(enc, 1)}"
                             f"{'' if sign_ok else ' WRONG DIRECTION'}; I max {imax:.2f} A"
                             f"{' torque_limited' if tlim else ''}")
+                    rough_err.append((a[:, [COL[f"enc{i}"] for i in range(4)]]
+                                      - a[:, [COL[f"vel_sp{i}"] for i in range(4)]]).std(axis=0))
+                    rough_cur.append(a[:, [COL[f"i_sp{i}"] for i in range(4)]].std(axis=0))
+                # Per-wheel smoothness. Segment means can look fine while one wheel's loop
+                # chatters between the current limits (bad encoder, motor or connector):
+                # robot 3 FL, 2026-12-03: speed error std 6-10 rad/s and current std 2-3 A
+                # vs ~0.8 rad/s and ~0.3 A on healthy wheels.
+                if rough_err:
+                    e_std = np.max(rough_err, axis=0)
+                    c_std = np.max(rough_cur, axis=0)
+                    for i, wname in enumerate(tc.WHEEL_NAMES):
+                        bad = e_std[i] > 3.0 or c_std[i] > 1.5
+                        warn = e_std[i] > 1.8 or c_std[i] > 0.8
+                        rep.add("motion", f"wheel {wname} smoothness", "FAIL" if bad else "WARN" if warn else "PASS",
+                                f"worst segment: speed error std {e_std[i]:.1f} rad/s, current std {c_std[i]:.2f} A"
+                                + (" (chattering: check encoder/motor/connector)" if bad else ""))
                 lat = np.array(node.latencies) * 1e3
                 if len(lat):
                     rep.add("motion", "command -> telemetry", "PASS" if np.median(lat) < 60 else "WARN",
@@ -425,7 +453,7 @@ def main():
         rclpy.shutdown()
 
     if bag_dir is not None:
-        verify_bag(rep, bag_dir, args.robot, live, bag_log)
+        verify_bag(rep, bag_dir, args.robot, live, bag_log, expect_motion=not args.no_motion)
     (out / "report.json").write_text(json.dumps(dict(robot=args.robot, time=time.strftime("%Y-%m-%d %H:%M:%S"),
                                                      checks=rep.items), indent=1))
     n_fail = sum(i["status"] == "FAIL" for i in rep.items)
@@ -434,7 +462,15 @@ def main():
     return 1 if n_fail else 0
 
 
-def verify_bag(rep, bag_dir, robot, live, bag_log):
+def bag_out_dir(bag_log):
+    """bag.sh's own "recording to DIR" line (not rosbag's later "Starting recording to 'DIR'")."""
+    for line in bag_log.read_text().splitlines():
+        if line.startswith("recording to "):
+            return Path(line.split()[2].strip("'\""))
+    raise RuntimeError(f"no 'recording to' line in {bag_log}")
+
+
+def verify_bag(rep, bag_dir, robot, live, bag_log, expect_motion=True):
     from bag2npz import convert
     if not (bag_dir / "metadata.yaml").exists():
         rep.add("logging", "bag closed", "FAIL", f"no metadata.yaml in {bag_dir} (see {bag_log})")
@@ -455,8 +491,12 @@ def verify_bag(rep, bag_dir, robot, live, bag_log):
     rep.add("logging", "bag covers the test", "PASS" if tail < 0.5 else "FAIL",
             "runs to the last live message" if tail < 0.5 else f"stopped {tail:.1f} s before the test ended")
     modes = set(np.unique(b[:, COL["cmd_mode"]][~np.isnan(b[:, COL["cmd_mode"]])]).astype(int))
-    rep.add("logging", "commands recorded", "PASS" if 12 in modes else "FAIL",
-            f"command modes in bag: {sorted(modes)} (12 = local velocity)")
+    if expect_motion:
+        rep.add("logging", "commands recorded", "PASS" if 12 in modes else "FAIL",
+                f"command modes in bag: {sorted(modes)} (12 = local velocity)")
+    else:
+        rep.add("logging", "commands recorded", "INFO",
+                f"--no-motion: no velocity commands expected; modes in bag: {sorted(modes)}")
     for f in ("params_start.json", "params_end.json"):
         p = bag_dir / f
         if not p.exists():
@@ -469,9 +509,12 @@ def verify_bag(rep, bag_dir, robot, live, bag_log):
                 f"firmware params missing: {none}" if none else f"{len(vals)} firmware params")
     end = json.loads((bag_dir / "params_end.json").read_text()) if (bag_dir / "params_end.json").exists() else None
     if end:
-        diff = [n for n, d in PARAMS.values() if end["robots"].get(str(robot), {}).get(n)
-                and any(abs(a - b) > 1e-4 for a, b in zip(end["robots"][str(robot)][n], d))]
-        rep.add("logging", "end snapshot = compiled", "FAIL" if diff else "PASS", f"differ: {diff}" if diff else "yes")
+        got = end["robots"].get(str(robot), {})
+        if not got or any(got.get(n) is None for n, _ in PARAMS.values()):
+            rep.add("logging", "end snapshot = compiled", "FAIL", "can't tell: end snapshot incomplete")
+        else:
+            diff = [n for n, d in PARAMS.values() if any(abs(a - b) > 1e-4 for a, b in zip(got[n], d))]
+            rep.add("logging", "end snapshot = compiled", "FAIL" if diff else "PASS", f"differ: {diff}" if diff else "yes")
 
 
 if __name__ == "__main__":

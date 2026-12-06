@@ -194,6 +194,15 @@ def lncs_style():
     return plt
 
 
+def legend_below(fig, *args, **kw):
+    """Figure legend under the axes. 'outside' locs need matplotlib >= 3.7; older
+    versions (Ubuntu 24.04 ships 3.6) anchor below the figure and rely on bbox=tight."""
+    try:
+        return fig.legend(*args, loc="outside lower center", **kw)
+    except ValueError:
+        return fig.legend(*args, loc="upper center", bbox_to_anchor=(0.5, 0.0), **kw)
+
+
 def save(fig, out_dir, name):
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)

@@ -297,7 +297,11 @@ def main():
         f = out / time.strftime("small_move_%Y%m%d_%H%M%S.npz")
         np.savez(f, data=np.array(node.log), tripped=str(node.tripped))
         node.get_logger().info(f"saved {f}; tripped={node.tripped}")
+        # Join the spin thread before tearing down: destroying the node or context while
+        # it still sits in the executor's wait aborts the process at exit
+        # ("terminate called without an active exception").
         executor.shutdown()
+        spin_thread.join(timeout=2.0)
         node.destroy_node()
         rclpy.shutdown()
     return 0 if node.tripped is None else 2
