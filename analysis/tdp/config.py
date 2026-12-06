@@ -4,7 +4,9 @@ wheel velocity loop, and the kenobi field-test play.
 Radio parameters are live until the robot reboots. Run in a ROS-sourced shell.
 
     python3 analysis/tdp/config.py show -r 2                      # current vs compiled values
-    python3 analysis/tdp/config.py set -r 2 WHEEL_SLIP_COMP 0.8   # by name or numeric id
+    python3 analysis/tdp/config.py set -r 2 FB_POS_LINEAR 8,2,0.01 # by name or numeric id
+    python3 analysis/tdp/config.py bypass -r 2 ACCEL_FF ROT_COMP  # stage-test builds: stage bypass mask
+    python3 analysis/tdp/config.py bypass -r 2                    # clear it
     python3 analysis/tdp/config.py friction-off -r 2              # E3: zero friction FF (keep efficiency)
     python3 analysis/tdp/config.py defaults -r 2                  # restore every compiled value
     python3 analysis/tdp/config.py wheel-loop on|off              # bridge: controls_enabled.wheel_vel
@@ -30,16 +32,43 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "calibration"))
 from common import get_param, set_param  # noqa: E402
 
-# id: (name, compiled default) -- controller_params.rs / ateam-controls defaults.rs
+# Radio parameter ids (software-communication robot_parameters.h, controls-simplify).
+# Model-search used other ids (friction 6, pose FB 15/16, wheel loop 17, FF cap 18, slip 19);
+# its recordings' params_*.json carry the old names.
+FRICTION = 5        # PHYS_FRICTION_MODEL: coulomb_xy, viscous_xy, coulomb_w, viscous_w, eff_xy, eff_w
+FB_POS_LINEAR = 6   # K (1/s), MAX (m/s), anti-jitter (m)
+FB_POS_ANGULAR = 7  # K (1/s), MAX (rad/s), anti-jitter (rad), rate K
+STAGE_BYPASS = 10   # stage-test builds only (the FF_WHEEL_SLIP_COMP id); rejected otherwise
+
+# id: (name, compiled default) -- controller_params.rs / ateam-controls defaults.rs.
+# FB_WHEEL_VEL (8) and FF_WHEEL_CURRENT_LIMIT (9) still exist in the header but the firmware
+# ignores them: the wheel loop and current clamps are compiled in.
 PARAMS = {
-    6: ("PHYS_FRICTION_MODEL", [4.5, 0.0, 0.1, 0.0, 0.75, 0.8]),
-    15: ("POSE_FB_XY", [8.0, 0.3, 0.01]),
-    16: ("POSE_FB_W", [8.0, 2.0, 0.01, 2.0]),
-    17: ("WHEEL_VEL_FB", [400.0, 0.0, 1.5, 4.0]),
-    18: ("WHEEL_FF_CURRENT_LIMIT", [3.5]),
-    19: ("WHEEL_SLIP_COMP", [1.2]),
+    FRICTION: ("PHYS_FRICTION_MODEL", [3.97, 0.0, 0.097, 0.0, 0.72, 0.72]),
+    FB_POS_LINEAR: ("FB_POS_LINEAR", [8.0, 2.0, 0.01]),
+    FB_POS_ANGULAR: ("FB_POS_ANGULAR", [8.0, 8.0, 0.01, 2.0]),
 }
-BY_NAME = {name: pid for pid, (name, _) in PARAMS.items()}
+# present only on stage-test builds: read/restored when the robot answers, otherwise skipped
+OPTIONAL_PARAMS = {STAGE_BYPASS: ("STAGE_BYPASS", [0.0])}
+ALL_PARAMS = {**PARAMS, **OPTIONAL_PARAMS}
+BY_NAME = {name: pid for pid, (name, _) in ALL_PARAMS.items()}
+
+# control_context.rs stage_bypass bits
+BYPASS_BITS = {"ENC_MODEL": 1, "ACCEL_FF": 2, "FRICTION_FF": 4, "ROT_COMP": 8, "XY_FB": 16,
+               "W_FB": 32, "ANTI_JITTER": 64, "SLOPE_LIMIT": 128}
+
+
+def bypass_mask(names):
+    """Stage names (or a number) -> bypass mask value."""
+    mask = 0
+    for n in names:
+        if n.isdigit():
+            mask |= int(n)
+        elif n.upper() in BYPASS_BITS:
+            mask |= BYPASS_BITS[n.upper()]
+        else:
+            raise SystemExit(f"unknown stage {n}; known: {', '.join(BYPASS_BITS)}")
+    return mask
 
 KENOBI = "/kenobi_node"
 PLAY_NS = "stp_parameters.TdpMotionPlay"
@@ -77,8 +106,11 @@ def run(cmd):
 
 
 def cmd_show(args):
-    for pid, (name, default) in PARAMS.items():
-        cur = get_param(args.robot, pid)
+    for pid, (name, default) in ALL_PARAMS.items():
+        cur = get_param(args.robot, pid, tries=2 if pid in OPTIONAL_PARAMS else 10)
+        if cur is None and pid in OPTIONAL_PARAMS:
+            print(f"{pid:3d} {name:24s} n/a (not a stage-test build)")
+            continue
         flag = "" if cur is not None and len(cur) == len(default) and all(
             abs(a - b) < 1e-4 for a, b in zip(cur, default)) else "   <-- differs from compiled"
         print(f"{pid:3d} {name:24s} {fmt(cur) if cur else 'n/a':28s} (compiled {fmt(default)}){flag}")
@@ -91,23 +123,35 @@ def cmd_show(args):
 def cmd_set(args):
     pid = resolve(args.param)
     ok = set_param(args.robot, pid, args.values)
-    print(f"{PARAMS.get(pid, (str(pid),))[0]} = {args.values}: {'ok' if ok else 'FAILED'}")
+    print(f"{ALL_PARAMS.get(pid, (str(pid),))[0]} = {args.values}: {'ok' if ok else 'FAILED'}")
     if not ok:
         raise SystemExit(1)
 
 
 def cmd_defaults(args):
     bad = [name for pid, (name, d) in PARAMS.items() if not set_param(args.robot, pid, fmt(d))]
+    for pid, (name, d) in OPTIONAL_PARAMS.items():
+        if get_param(args.robot, pid, tries=2) is not None and not set_param(args.robot, pid, fmt(d)):
+            bad.append(name)
     print("restored compiled values" + (f"; FAILED: {bad} (reboot the robot)" if bad else ""))
     if bad:
         raise SystemExit(1)
 
 
 def cmd_friction_off(args):
-    d = PARAMS[6][1]
+    d = PARAMS[FRICTION][1]
     vals = fmt([0, 0, 0, 0, d[4], d[5]])
-    ok = set_param(args.robot, 6, vals)
+    ok = set_param(args.robot, FRICTION, vals)
     print(f"PHYS_FRICTION_MODEL = {vals}: {'ok' if ok else 'FAILED'}  (restore: config.py defaults -r {args.robot})")
+
+
+def cmd_bypass(args):
+    mask = bypass_mask(args.stages)
+    ok = set_param(args.robot, STAGE_BYPASS, str(mask))
+    names = [n for n, b in BYPASS_BITS.items() if mask & b] or ["none"]
+    print(f"STAGE_BYPASS = {mask} ({' '.join(names)}): {'ok' if ok else 'FAILED (stage-test build flashed?)'}")
+    if not ok:
+        raise SystemExit(1)
 
 
 def cmd_wheel_loop(args):
@@ -174,9 +218,13 @@ def cmd_snapshot(args):
             break
     bridge_up = "/radio_bridge" in nodes  # get_param retries ~10 s per call: skip without it
     for robot in args.robots:
-        snap["robots"][str(robot)] = {name: (get_param(robot, pid) if bridge_up else None)
-                                      for pid, (name, _) in PARAMS.items()}
+        vals = {name: (get_param(robot, pid) if bridge_up else None) for pid, (name, _) in PARAMS.items()}
+        for pid, (name, _) in OPTIONAL_PARAMS.items():  # absent (not null) on non-stage builds
+            if bridge_up and (v := get_param(robot, pid, tries=2)) is not None:
+                vals[name] = v
+        snap["robots"][str(robot)] = vals
     snap["compiled_defaults"] = {name: d for name, d in PARAMS.values()}
+    snap["param_ids"] = {name: pid for pid, (name, _) in ALL_PARAMS.items()}
     snap["radio_bridge_params"] = dump_params("/radio_bridge") if bridge_up else None
     snap["kenobi_play_params"] = None
     if KENOBI in nodes:
@@ -239,8 +287,11 @@ def main():
         p.add_argument("-r", "--robot", type=int, default=2)
     p = sub.add_parser("set")
     p.add_argument("-r", "--robot", type=int, default=2)
-    p.add_argument("param", help="name (e.g. WHEEL_SLIP_COMP) or id")
-    p.add_argument("values", help="comma separated, e.g. 400,0,1.5,4.0")
+    p.add_argument("param", help="name (e.g. FB_POS_LINEAR) or id")
+    p.add_argument("values", help="comma separated, e.g. 8,2,0.01")
+    p = sub.add_parser("bypass")
+    p.add_argument("-r", "--robot", type=int, default=2)
+    p.add_argument("stages", nargs="*", help=f"stages to bypass ({', '.join(BYPASS_BITS)}) or a number; none clears")
     p = sub.add_parser("wheel-loop")
     p.add_argument("state", choices=("on", "off"))
     p = sub.add_parser("play")
@@ -257,7 +308,7 @@ def main():
     p.add_argument("--show", action="store_true")
     args = ap.parse_args()
     {"show": cmd_show, "set": cmd_set, "defaults": cmd_defaults, "friction-off": cmd_friction_off,
-     "wheel-loop": cmd_wheel_loop, "play": cmd_play, "play-params": cmd_play_params,
+     "bypass": cmd_bypass, "wheel-loop": cmd_wheel_loop, "play": cmd_play, "play-params": cmd_play_params,
      "snapshot": cmd_snapshot, "area": cmd_area}[args.cmd](args)
 
 
