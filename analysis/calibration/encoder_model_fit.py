@@ -77,7 +77,9 @@ def main():
                                            sm.ENC_MODEL_T[ax]) - v[:, ax])[moving] ** 2)))
         print(f"  {name}: K = {k:.2f}, T = {tc:.3f} s per m/s  (rms {r * 1e3:.1f} mm/s; current "
               f"K {sm.ENC_MODEL_K[ax]}, T {sm.ENC_MODEL_T[ax]}: rms {r0 * 1e3:.1f} mm/s)")
-    print("\nset ENC_MODEL_K / ENC_MODEL_T only if the fit is clearly better (rms) and repeatable over two runs")
+    print("\nset ENC_MODEL_K / ENC_MODEL_T only if the fit is clearly better (rms) and repeatable over two runs.\n"
+          "T = 0 is the edge of the fit grid: 100 Hz telemetry cannot resolve the lag, so leave T unless a\n"
+          "1 kHz capture supports a change.")
 
 
 if __name__ == "__main__":
