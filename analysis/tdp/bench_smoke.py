@@ -14,8 +14,8 @@ Phases (each gives PASS / WARN / FAIL; exit code 1 on any FAIL):
   2 bag           bag.sh started (zstd MCAP + parameter snapshots)
   3 link (idle)   telemetry rate and gaps, radio packet loss (basic telemetry sequence
                   numbers), error flags, supply voltage
-  4 parameters    read all TDP firmware parameters; set the stand values (slip comp 0,
-                  friction FF 0, gyro-rate feedback VEL_K 0) and read them back
+  4 parameters    read all TDP firmware parameters; set the stand values (friction FF 0,
+                  gyro-rate feedback rate K 0) and read them back
   5 motion        short BCM_LOCAL_VELOCITY segments (+x, -x, +y, -y, +w, -w, diagonal),
                   BCM_OFF between them. Per segment: wheel speed setpoints vs. the
                   kinematic model (frame, wheel order, sign), wheel tracking, currents,
@@ -31,8 +31,11 @@ between trajectory and estimate) would then brake mid-segment. So segments are s
 (linear 0.3 m/s x 1.5 s = 0.45 m, rotation 1.5 rad/s x 0.8 s = 1.2 rad), position and
 line modes (which need vision) are never used, and BCM_OFF between segments resets the
 trajectory. A segment whose setpoints collapse anyway is reported as "held" (WARN), not
-as a wheel fault. Friction feed-forward and slip compensation are zeroed during the test:
-on unloaded wheels they only add current the wheel loop has to fight.
+as a wheel fault. Friction feed-forward is zeroed during the test: on unloaded wheels it
+only adds current the wheel loop has to fight. On controls-simplify the encoder model
+scales the sent XY wheel speeds by 1/K (up to ~5 % sideways) and leads them during
+ramps; the setpoint check's 15 % tolerance covers that (a stage-test build can bypass
+it: config.py bypass ENC_MODEL).
 """
 
 from __future__ import annotations
@@ -61,7 +64,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "calibration"))
 import tdp_common as tc  # noqa: E402
-from config import PARAMS, fmt  # noqa: E402
+from config import FB_POS_ANGULAR, FRICTION, PARAMS, fmt  # noqa: E402
 from field_record import COLUMNS, command_fields, telemetry_row  # noqa: E402
 
 CONTROLS = HERE.parents[1]
@@ -327,18 +330,18 @@ def main():
         differs = [PARAMS[p][0] for p, v in cur.items() if v and any(abs(a - b) > 1e-4 for a, b in zip(v, PARAMS[p][1]))]
         rep.add("params", "match compiled values", "WARN" if differs else "PASS",
                 f"differ: {differs} (set live earlier? reboot clears)" if differs else "all")
-        d, w = PARAMS[6][1], PARAMS[16][1]
-        # Stand values: no friction FF or slip compensation (unloaded wheels only fight them),
-        # and no gyro-rate feedback VEL_K (the gyro sees no rotation on a stand, so it would add
-        # VEL_K * w_traj and triple the +-w setpoints).
-        stand = {19: "0", 6: fmt([0, 0, 0, 0, d[4], d[5]]), 16: fmt([w[0], w[1], w[2], 0])}
+        d, w = PARAMS[FRICTION][1], PARAMS[FB_POS_ANGULAR][1]
+        # Stand values: no friction FF (unloaded wheels only fight it), and no gyro-rate
+        # feedback rate K (the gyro sees no rotation on a stand, so it would add
+        # K * w_traj and triple the +-w setpoints).
+        stand = {FRICTION: fmt([0, 0, 0, 0, d[4], d[5]]), FB_POS_ANGULAR: fmt([w[0], w[1], w[2], 0])}
         changed_params = True
         ok = all(node.set_param(pid, v) for pid, v in stand.items())
         back = {pid: node.get_param(pid) for pid in stand}
         good = ok and all(back[p] and all(abs(a - float(b)) < 1e-4 for a, b in zip(back[p], v.split(",")))
                           for p, v in stand.items())
         rep.add("params", "set + read back", "PASS" if good else "FAIL",
-                "WHEEL_SLIP_COMP 0, friction FF 0, POSE_FB_W VEL_K 0 (stand values)" if good else f"wrote {stand}, read {back}")
+                "friction FF 0, FB_POS_ANGULAR rate K 0 (stand values)" if good else f"wrote {stand}, read {back}")
         lat = np.array(node.param_latencies) * 1e3
         if len(lat):
             rep.add("params", "service round trip", "PASS" if np.max(lat) < 300 else "WARN",

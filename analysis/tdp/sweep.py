@@ -8,18 +8,22 @@ Like calibration/common.py::validate, but:
 * several parameters can change per candidate (e.g. both current caps);
 * the robot's original values are read first and restored at the end.
 
-Candidate syntax:  LABEL:PID=v1,v2,...[;PID=v1,...]   (an empty spec = leave as is)
+Candidate syntax:  LABEL:PARAM=v1,v2,...[;PARAM=v1,...]   (an empty spec = leave as is)
+PARAM is a config.py name (PHYS_FRICTION_MODEL, FB_POS_LINEAR, ...) or numeric id, or
+`bypass` with stage names joined by '+' (stage-test builds; sets STAGE_BYPASS, id 10).
+The JSON records ids and names (ids differ between firmware stacks).
 
-    # wheel slip gain (param 19)
+    # friction A/B (PHYS_FRICTION_MODEL: coulomb_xy, viscous_xy, coulomb_w, viscous_w, eff_xy, eff_w)
     python analysis/tdp/sweep.py --home=0,0,3.14 --heading-ref 3.14 --repeats 3 \
-        --out analysis/data/tdp/slip_sweep_r2.json \
-        --candidate 0:19=0 --candidate 0.8:19=0.8 --candidate 1.2:19=1.2 --candidate 1.6:19=1.6
+        --out analysis/data/tdp/friction_sweep_r2.json \
+        --candidate "3.97:PHYS_FRICTION_MODEL=3.97,0,0.097,0,0.72,0.72" \
+        --candidate "4.4:PHYS_FRICTION_MODEL=4.4,0,0.097,0,0.72,0.72"
 
-    # current caps: FF limit (18) and wheel loop total cap (17 = kP, kI, anti-jitter, max A)
+    # stage bypass ablation (stage-test build)
     python analysis/tdp/sweep.py --home=0,0,3.14 --heading-ref 3.14 --repeats 3 \
-        --out analysis/data/tdp/caps_sweep_r2.json \
-        --candidate 2.7/3.0:18=2.7;17=400,0,1.5,3.0 \
-        --candidate 3.5/4.0:18=3.5;17=400,0,1.5,4.0
+        --out analysis/data/tdp/bypass_sweep_r2.json \
+        --candidate "full:bypass=" --candidate "no_accel_ff:bypass=ACCEL_FF" \
+        --candidate "no_enc_model:bypass=ENC_MODEL" --candidate "no_rot_comp:bypass=ROT_COMP"
 """
 
 from __future__ import annotations
@@ -39,6 +43,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "calibration"))
 import tdp_common as tc  # noqa: E402
+from config import ALL_PARAMS, STAGE_BYPASS, bypass_mask, resolve  # noqa: E402
 from common import CONTROLS_ROOT, get_param, move_tracking, set_param, test_cmd  # noqa: E402
 
 DEFAULT_MOVES = ("0.2,0,0", "0,0.2,0", "0.15,0.15,90")
@@ -48,9 +53,16 @@ def parse_candidate(s):
     label, _, spec = s.partition(":")
     params = {}
     for part in filter(None, spec.split(";")):
-        pid, _, vals = part.partition("=")
-        params[int(pid)] = vals
+        key, _, vals = part.partition("=")
+        if key.strip().lower() == "bypass":
+            params[STAGE_BYPASS] = str(bypass_mask([n for n in vals.split("+") if n]))
+        else:
+            params[resolve(key.strip())] = vals
     return label, params
+
+
+def param_names(params):
+    return {str(pid): ALL_PARAMS.get(pid, (str(pid),))[0] for pid in params}
 
 
 def metrics(npz):
@@ -103,14 +115,16 @@ def main():
     out.parent.mkdir(parents=True, exist_ok=True)
     doc = json.loads(out.read_text()) if out.exists() else {"runs": []}
     doc.setdefault("meta", []).append(dict(started=time.strftime("%Y-%m-%d %H:%M:%S"), robot=args.robot,
-                                           argv=sys.argv[1:], note=args.note))
+                                           argv=sys.argv[1:], note=args.note, stack=tc.STACK,
+                                           param_names=param_names(pids)))
 
     originals = {}
     for pid in pids:
         originals[pid] = get_param(args.robot, pid)
         print(f"param {pid} on robot {args.robot}: {originals[pid]}")
         if originals[pid] is None:
-            raise SystemExit(f"could not read param {pid}; is the radio bridge up?")
+            raise SystemExit(f"could not read param {pid}; is the radio bridge up"
+                             + (" and a stage-test build flashed?" if pid == STAGE_BYPASS else "?"))
 
     rng = random.Random(args.seed)
     try:
@@ -127,7 +141,7 @@ def main():
                     t_start = time.time()
                     f, err = run_move(args, dx, dy, dth)
                     # t_start/t_end (unix s) locate this move in a bag.sh recording
-                    run = dict(label=label, params=params, rep=rep, move=mv, file=f, error=err,
+                    run = dict(label=label, params=params, param_names=param_names(params), rep=rep, move=mv, file=f, error=err,
                                robot=args.robot, time=time.strftime("%H:%M:%S"),
                                t_start=t_start, t_end=time.time())
                     if f and not err:

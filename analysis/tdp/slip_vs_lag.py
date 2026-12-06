@@ -11,9 +11,11 @@ Also splits accelerating / decelerating / cruising samples and scans a time shif
 estimate and the encoders (a pure timing error looks like slip during acceleration).
 
 Takes record.py / bag2npz.py recordings (fit-moves, slip-linear or the §6 profiles).
-Telemetry i_meas is unsigned, so the fits use i_sp. Check the recording's params_start.json:
-with WHEEL_SLIP_COMP != 0 the setpoint already contains K*I and gap2 partly measures the
-compensation itself.
+Telemetry i_meas is unsigned, so the fits use i_sp. Model-search recordings: check
+params_start.json; with WHEEL_SLIP_COMP != 0 the setpoint already contains K*I and gap2
+partly measures the compensation itself. Controls-simplify has no slip compensation, so
+gap2 is clean there, but the setpoint includes the encoder-model inversion (gap1 then
+measures what ENC_MODEL leaves; bypass it on a stage-test build to see the raw loop).
 
     python3 analysis/tdp/slip_vs_lag.py analysis/data/tdp/slip_linear_r3.npz analysis/data/tdp/fit_moves_r3.npz
 """
