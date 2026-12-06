@@ -17,5 +17,14 @@
     "yaw_deg": 0.0,
     "heading_deg": 180.0,
     "note": "Test patch, 2026-12-05: vision-processor GUI (~/.config/rcssl/vision-processor-gui/vision.yml) runs a half_field layout of a 2060 x 1320 mm field (boundary 300 mm) with only camera 0, so the usable area is the -x half inside the lines: x in [-1.03, 0], y in [-0.66, 0.66]. Field-axis aligned. The -x defense area (290 x 570 mm) is at x = -1.03. Re-derive if the vision field changes."
+  },
+  "small03": {
+    "center_x_m": 0.0,
+    "center_y_m": 0.0,
+    "length_m": 0.5,
+    "width_m": 0.5,
+    "yaw_deg": 0.0,
+    "heading_deg": 180.0,
+    "note": "Small-field star test: targets within +/-0.25 m of the origin, play aborts at +/-0.30 m (area + 0.05 m). Use with margin_m=0."
   }
 }
