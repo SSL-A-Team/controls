@@ -24,11 +24,11 @@ speed loops unless --wheel-loop off).
     python analysis/ros_scripts/stand_test.py -r 2 --test accel --wheel-loop off
     python analysis/ros_scripts/stand_test.py --analyze analysis/data/stand/stand_kinematics_*.npz
 
---bypass sets the stage bypass mask (radio parameter 10, `stage-test` firmware only;
-bits ENC_MODEL 1, ACCEL_FF 2, FRICTION_FF 4, ROT_COMP 8, XY_FB 16, W_FB 32,
-ANTI_JITTER 64, SLOPE_LIMIT 128) and clears it at the end. --wheel-loop on/off sets
-the radio bridge's `controls_enabled.wheel_vel` (off: the motors run pure current
-feed-forward) and restores it at the end.
+--bypass sets the stage bypass mask (radio parameter DEBUG_CONTROL_STAGE_BYPASS_BIT_MASK,
+`stage-test` firmware only; bits ENC_MODEL 1, ACCEL_FF 2, FRICTION_FF 4, ROT_COMP 8,
+XY_FB 16, W_FB 32, ANTI_JITTER 64, SLOPE_LIMIT 128) and clears it at the end.
+--wheel-loop on/off sets the radio bridge's `controls_enabled.wheel_vel` (off: the motors
+run pure current feed-forward) and restores it at the end.
 """
 
 from __future__ import annotations
@@ -101,7 +101,7 @@ def run(args):
 
     from ateam_msgs.msg import RobotMotionCommand
     from ateam_radio_msgs.msg import ExtendedTelemetry
-    from common import set_param
+    from common import DEBUG_CONTROL_STAGE_BYPASS_BIT_MASK, set_param
     from telem_record import COLUMNS, MOTORS, telem_row
 
     if args.floor and args.test != "accel":
@@ -207,8 +207,8 @@ def run(args):
             prev_loop = "true" if "True" in ros_param("get") else "false"
             ros_param("set", "true" if args.wheel_loop == "on" else "false")
             print(f"wheel speed loop: {ros_param('get')} (was {prev_loop})")
-        if args.bypass and not set_param(args.robot, 10, float(args.bypass)):
-            raise SystemExit("could not set the bypass mask (param 10): is the stage-test firmware flashed?")
+        if args.bypass and not set_param(args.robot, DEBUG_CONTROL_STAGE_BYPASS_BIT_MASK, float(args.bypass)):
+            raise SystemExit("could not set the stage bypass mask: is the stage-test firmware flashed?")
         where = "on the floor, tethered (vision on)" if args.floor else "on the stand, wheels free"
         input(f"\nrobot {args.robot} {where}? test '{args.test}', "
               f"{sum(s[3] for s in seq):.0f} s. ENTER to start, Ctrl-C to abort ")
@@ -237,7 +237,7 @@ def run(args):
             node.send(None)
             time.sleep(0.01)
         if args.bypass:
-            set_param(args.robot, 10, 0.0)
+            set_param(args.robot, DEBUG_CONTROL_STAGE_BYPASS_BIT_MASK, 0.0)
         if prev_loop is not None:
             ros_param("set", prev_loop)
         out = Path(args.out)

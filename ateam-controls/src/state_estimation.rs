@@ -4,7 +4,7 @@ use core::f32::consts::PI;
 use nalgebra::{SMatrix, SVector, Rotation2};
 
 use crate::defaults::{
-    DEFAULT_CONTROL_DT_US, DEFAULT_EKF_CORR_COEF, DEFAULT_EKF_Q, DEFAULT_EKF_R, DEFAULT_EKF_ZUPT_VAR_MPS2, DEFAULT_ENCODER_STANDSTILL_MPS, DEFAULT_ENCODER_STANDSTILL_RADPS, DEFAULT_VISION_ACCEPT_RADIUS_BASE_M, DEFAULT_VISION_ACCEPT_RADIUS_RATE_MPS, DEFAULT_VISION_ACCEPT_VARIANCE_M2, DEFAULT_VISION_INACTIVE_THRESHOLD_US, DEFAULT_VISION_MAX_AGE_ACCEPTANCE_US, DEFAULT_VISION_MIN_LATENCY_US, DEFAULT_VISION_SEED_SAMPLES, EKF_INPUT_LEN, EKF_MEAS_LEN, EKF_STATE_LEN
+    DEFAULT_CONTROL_DT_US, DEFAULT_EKF_CORR_COEF, DEFAULT_EKF_Q, DEFAULT_EKF_R, DEFAULT_EKF_ZUPT_VAR_MPS2, DEFAULT_ACCEL_BIAS_MAX_GYRO_RADPS, DEFAULT_ACCEL_BIAS_TAU_S, DEFAULT_ENCODER_STANDSTILL_MPS, DEFAULT_ENCODER_STANDSTILL_RADPS, DEFAULT_VISION_ACCEPT_RADIUS_BASE_M, DEFAULT_VISION_ACCEPT_RADIUS_RATE_MPS, DEFAULT_VISION_ACCEPT_VARIANCE_M2, DEFAULT_VISION_INACTIVE_THRESHOLD_US, DEFAULT_VISION_MAX_AGE_ACCEPTANCE_US, DEFAULT_VISION_MIN_LATENCY_US, DEFAULT_VISION_SEED_SAMPLES, EKF_INPUT_LEN, EKF_MEAS_LEN, EKF_STATE_LEN
 };
 
 
@@ -988,13 +988,32 @@ impl Default for Odometer {
     }
 }
 
-const ACCEL_BIAS_TAU_S: f32 = 1.0;
-const ACCEL_BIAS_MAX_GYRO_RADPS: f32 = 0.05;
+#[derive(Clone, Copy, Debug)]
+pub struct StateEstimatorParams {
+    /// Encoder linear speed (m/s) below which the robot is at standstill: the EKF
+    /// applies a zero-velocity update and the accelerometer bias is learned.
+    pub encoder_standstill_mps: f32,
+    /// Gyro rate (rad/s) above which the accelerometer bias is not learned.
+    pub accel_bias_max_gyro_radps: f32,
+    /// Time constant (s) of the accelerometer bias estimate.
+    pub accel_bias_tau_s: f32,
+}
+
+impl Default for StateEstimatorParams {
+    fn default() -> Self {
+        Self {
+            encoder_standstill_mps: DEFAULT_ENCODER_STANDSTILL_MPS,
+            accel_bias_max_gyro_radps: DEFAULT_ACCEL_BIAS_MAX_GYRO_RADPS,
+            accel_bias_tau_s: DEFAULT_ACCEL_BIAS_TAU_S,
+        }
+    }
+}
 
 pub struct StateEstimator<const L: usize, const K: usize> {
     pub ekf: BufferedEKF<L>,
     pub vision_filter: VisionFilter<K>,
     pub odometer: Odometer,
+    pub params: StateEstimatorParams,
     /// Accelerometer [x, y] bias, learned at standstill and removed from the EKF input.
     /// Unremoved, the dead reckoning from the EKF horizon to now integrates it into a
     /// standing velocity and position offset (0.05 m/s^2 gave ~16 mm/s and ~4 mm).
@@ -1017,6 +1036,7 @@ impl<const L: usize, const K: usize> StateEstimator<L, K> {
             ekf,
             vision_filter,
             odometer,
+            params: StateEstimatorParams::default(),
             accel_bias: SVector::zeros(),
             imu_input: SVector::zeros(),
         }
@@ -1081,11 +1101,11 @@ impl<const L: usize, const K: usize> StateEstimator<L, K> {
             z_src = MeasSource::Odometry;
         }
 
-        let standstill = encoder_vel.fixed_rows::<2>(0).norm() < DEFAULT_ENCODER_STANDSTILL_MPS;
+        let standstill = encoder_vel.fixed_rows::<2>(0).norm() < self.params.encoder_standstill_mps;
 
         // Learn the bias only when not rotating either (an off-center IMU sees centripetal accel)
-        if standstill && fabsf(imu_accel.z) < ACCEL_BIAS_MAX_GYRO_RADPS {
-            let alpha = self.ekf.params.dt_us as f32 * 1e-6 / ACCEL_BIAS_TAU_S;
+        if standstill && fabsf(imu_accel.z) < self.params.accel_bias_max_gyro_radps {
+            let alpha = self.ekf.params.dt_us as f32 * 1e-6 / self.params.accel_bias_tau_s;
             self.accel_bias += (imu_accel.fixed_rows::<2>(0) - self.accel_bias) * alpha;
         }
         let u = SVector::<f32, EKF_INPUT_LEN>::new(

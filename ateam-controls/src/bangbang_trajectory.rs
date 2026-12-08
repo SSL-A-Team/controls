@@ -12,6 +12,10 @@ pub struct TrajectoryParams {
     pub max_vel_angular: f32,
     pub max_accel_linear: f32,
     pub max_accel_angular: f32,
+    /// Max error (rad) of the X/Y acceleration split angle found by the time-sync
+    /// bisection in `BangBangTraj3D::from_target_pos`. Smaller takes more 1D solves per
+    /// plan; values below the bisection step table's resolution (~1.2e-5 rad) run the full table.
+    pub xy_sync_angle_precision: f32,
 }
 
 impl Default for TrajectoryParams {
@@ -22,6 +26,7 @@ impl Default for TrajectoryParams {
             max_vel_angular: DEFAULT_MAX_VEL_ANGULAR,
             max_accel_linear: DEFAULT_MAX_ACCEL_LINEAR,
             max_accel_angular: DEFAULT_MAX_ACCEL_ANGULAR,
+            xy_sync_angle_precision: DEFAULT_XY_TRAJ_SYNC_ANGLE_PRECISION,
         }
     }
 }
@@ -69,7 +74,7 @@ pub struct BangBangTraj3D {
 impl BangBangTraj3D {
     /// Compute optimal bang-bang trajectory to reach a target position from an initial state.
     pub fn from_target_pos(init_state: Vector6f, target_pos: Vector3f, params: TrajectoryParams) -> Result<Self, ControlsError> {
-        let (x_traj, y_traj) = solve_xy_pos_synced(init_state, target_pos, params, DEFAULT_XY_TRAJ_SYNC_ANGLE_PRECISION)?;
+        let (x_traj, y_traj) = solve_xy_pos_synced(init_state, target_pos, params, params.xy_sync_angle_precision)?;
         // Compute theta target via shortest angular path so the trajectory
         // wraps through +/- pi instead of going the long way around.
         let theta_target = init_state[2] + wrap_angle(target_pos[2] - init_state[2]);
@@ -439,6 +444,7 @@ mod tests {
             max_vel_angular: 3.0 * PI,
             max_accel_linear: 2.0,
             max_accel_angular: 2.0 * PI,
+            xy_sync_angle_precision: DEFAULT_XY_TRAJ_SYNC_ANGLE_PRECISION,
         }
     }
 

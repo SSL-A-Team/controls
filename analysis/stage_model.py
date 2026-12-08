@@ -33,7 +33,7 @@ FRICTION_XY_MIN_SPEED = 0.01
 FRICTION_W_MIN_SPEED = 0.01
 
 # Stage bypass mask bits (control_context.rs stage_bypass, `stage-test` firmware,
-# radio parameter id 10).
+# radio parameter DEBUG_CONTROL_STAGE_BYPASS_BIT_MASK).
 BYPASS = {"ENC_MODEL": 1, "ACCEL_FF": 2, "FRICTION_FF": 4, "ROT_COMP": 8,
           "XY_FB": 16, "W_FB": 32, "ANTI_JITTER": 64, "SLOPE_LIMIT": 128}
 
