@@ -78,6 +78,22 @@ def load(path):
     return t, (lambda k: a[:, cols.index(k)])
 
 
+# Radio parameter ids and layouts (software-communication robot_parameters.h ParameterName)
+FRICTION_MODEL = 3       # [coulomb_lin_n, coulomb_ang_nm, viscous_lin_n_per_mps, viscous_ang_nm_per_radps]
+EFFICIENCY = 4           # [lin_ratio, ang_ratio]
+EKF_MEASUREMENT_STD = 6  # [vision_lin_m, vision_ang_rad, zupt_mps]
+DEBUG_CONTROL_STAGE_BYPASS_BIT_MASK = 28  # [mask_bits], stage-test firmware only
+
+
+def set_friction(robot, values):
+    """Set a 'coulomb_lin,coulomb_ang,viscous_lin,viscous_ang,eff_lin,eff_ang' candidate:
+    the first four as FRICTION_MODEL, the last two as EFFICIENCY."""
+    v = [x.strip() for x in str(values).split(",")]
+    if len(v) != 6:
+        raise SystemExit(f"friction candidate '{values}' needs 6 values")
+    return set_param(robot, FRICTION_MODEL, ",".join(v[:4])) and set_param(robot, EFFICIENCY, ",".join(v[4:]))
+
+
 def wheels(g, field):
     return np.stack([g(f"{field}{i}") for i in range(4)], 1)
 
@@ -165,12 +181,12 @@ def run_move_set(args, repeats=1):
     return float(np.mean(xy)), float(np.mean(hd)), float(np.nanmean(reach))
 
 
-def validate(args, pid, candidates, label):
-    """A/B the candidate values of radio parameter `pid` on the move set."""
+def validate(args, setter, candidates, label):
+    """A/B candidate values on the move set. setter(robot, values) sets one candidate."""
     print(f"\nvalidating {label} on the move set (lower is better):")
     for c in candidates:
-        if not set_param(args.robot, pid, c):
-            print(f"  {c}: could not set parameter {pid}")
+        if not setter(args.robot, c):
+            print(f"  {c}: could not set {label}")
             continue
         xy, hd, reach = run_move_set(args, repeats=args.repeats)
         print(f"  {label} = {c:24s}: XY track rms {xy:5.1f} mm, heading {hd:4.2f} deg, reach 5 mm in {reach:.2f} s")

@@ -85,6 +85,8 @@ typedef struct TrajectoryParams {
     float max_vel_angular;
     float max_accel_linear;
     float max_accel_angular;
+    // Max error (rad) of the X/Y acceleration split angle found by the time-sync bisection
+    float xy_sync_angle_precision;
 } TrajectoryParams_t;
 
 typedef struct BangBangTraj1D {

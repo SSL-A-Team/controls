@@ -90,8 +90,8 @@ python3 analysis/calibration/vision_noise.py --home=0,0,3.14 --heading-ref 3.14 
     --r-values 0.05,0.1 0.01,0.01 0.003,0.005
 ```
 
-Prints vision noise at rest, then for each R (radio parameter `EKF_MEASUREMENT_STD`,
-`lin_m,ang_rad`) the real-time estimate error against vision while moving and at rest.
+Prints vision noise at rest, then for each R (the vision std of radio parameter
+`EKF_MEASUREMENT_STD`, `lin_m,ang_rad`; its ZUPT std is kept) the real-time estimate error against vision while moving and at rest.
 Choose the largest R whose moving error is close to the best: smaller R trusts vision
 more, which hurts with noisy or multi-camera vision. The at-rest error should be about 1 mm with a near-zero
 mean offset; a constant offset points at a bias, not R. Set the two variances
@@ -102,15 +102,15 @@ mean offset; a constant offset points at a bias, not R. Set the two variances
 ```
 python3 analysis/calibration/efficiency_friction.py --home=0,0,3.14 --heading-ref 3.14
 python3 analysis/calibration/efficiency_friction.py --home=0,0,3.14 --heading-ref 3.14 \
-    --skip-fit --validate 3.97,0,0.097,0,0.72,0.72 3.97,0,0.097,0,0.90,0.72
+    --skip-fit --validate 3.97,0.097,0,0,0.72,0.72 3.97,0.097,0,0,0.90,0.72
 ```
 
 The fit uses forward, sideways and diagonal moves:
 `m·a = efficiency·F_motor − k(direction)·coulomb`. Efficiency transfers directly. The
 fitted Coulomb force covers only what the model captures, so validate it (on robot 2,
 Dec 2: fit 3.97 N / 0.90; 3.97 N with efficiency 0.72 tracked best). `--validate` sets each
-`PHYS_FRICTION_MODEL` candidate
-(`coulomb_lin, viscous_lin, coulomb_ang, viscous_ang, efficiency_lin, efficiency_ang`)
+candidate (`coulomb_lin, coulomb_ang, viscous_lin, viscous_ang, efficiency_lin, efficiency_ang`,
+set as radio parameters `FRICTION_MODEL` and `EFFICIENCY`)
 and reports trajectory tracking over the move set; use the default `--repeats 2` or
 more, and treat differences under ~1 mm as noise.
 
