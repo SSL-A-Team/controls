@@ -1,6 +1,6 @@
-use libm::{sinf, cosf};
+use crate::{ControlsError, z_rotation_mat};
+use libm::{cosf, sinf};
 use nalgebra::{SMatrix, SVector};
-use crate::{z_rotation_mat, ControlsError};
 
 /// Commanded linear speed (m/s) above which the full linear friction compensation is
 /// applied; at or below it the linear compensation is off.
@@ -12,7 +12,6 @@ pub const FRICTION_W_MIN_SPEED_RADPS: f32 = 0.01;
 pub const MAX_FRICTION_PARAM: f32 = 10.0;
 /// Smallest accepted output efficiency (bounds the feed-forward gain at 1/MIN_EFFICIENCY).
 pub const MIN_EFFICIENCY: f32 = 0.2;
-
 
 /// Frames:
 ///     local  - robot frame, +x forward, +y left, +z up
@@ -35,25 +34,24 @@ pub const MIN_EFFICIENCY: f32 = 0.2;
 ///     z - torque around z axis (N*m)
 /// Wheel: SVector4, ordered FL, BL, BR, FR
 ///     angular velocity (rad/s) or torque (N*m)
-
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct RobotPhysicalParams {
-    pub alpha_rad: f32,  // Angle between robot +y axis and the segment from the center of the robot to the front left wheel in radians
-    pub beta_rad: f32,  // Angle between robot +y axis and the segment from the center of the robot to the back left wheel in radians
-    pub l_m: f32,  // Radial distance from center of robot to each wheel in meters
-    pub r_m: f32,  // Radius of each wheel in meters
+    pub alpha_rad: f32, // Angle between robot +y axis and the segment from the center of the robot to the front left wheel in radians
+    pub beta_rad: f32, // Angle between robot +y axis and the segment from the center of the robot to the back left wheel in radians
+    pub l_m: f32,      // Radial distance from center of robot to each wheel in meters
+    pub r_m: f32,      // Radius of each wheel in meters
     pub mass_kg: f32,  // Robot body mass in kilograms
     pub iz_kgm2: f32,  // Robot body moment of inertia around z axis in kg*m^2
-    pub motor_torque_constant_nmpa: f32,  // Motor torque constant in N*m/A
+    pub motor_torque_constant_nmpa: f32, // Motor torque constant in N*m/A
     // Friction / output model. Linear terms are for motion along local +-y (sideways) and are
     // scaled by `friction_direction_factor` otherwise.
-    pub coulomb_xy_n: f32,  // Linear Coulomb friction in N
-    pub viscous_xy_nspm: f32,  // Linear viscous friction in N/(m/s), applied per local axis
-    pub coulomb_w_nm: f32,  // Angular Coulomb friction in N*m
-    pub viscous_w_nmsprad: f32,  // Angular viscous friction in N*m/(rad/s)
-    pub efficiency_xy: f32,  // Realized / commanded linear force (0, 1]
-    pub efficiency_w: f32,  // Realized / commanded torque about z (0, 1]
+    pub coulomb_xy_n: f32,      // Linear Coulomb friction in N
+    pub viscous_xy_nspm: f32,   // Linear viscous friction in N/(m/s), applied per local axis
+    pub coulomb_w_nm: f32,      // Angular Coulomb friction in N*m
+    pub viscous_w_nmsprad: f32, // Angular viscous friction in N*m/(rad/s)
+    pub efficiency_xy: f32,     // Realized / commanded linear force (0, 1]
+    pub efficiency_w: f32,      // Realized / commanded torque about z (0, 1]
 }
 
 impl Default for RobotPhysicalParams {
@@ -80,19 +78,17 @@ impl Default for RobotPhysicalParams {
 #[derive(Copy, Clone)]
 pub struct RobotModel {
     params: RobotPhysicalParams,
-    wheel2vel: SMatrix<f32, 3, 4>,  // Wheel angular vel (rad/s) -> local vel
-    vel2wheel: SMatrix<f32, 4, 3>,  // Local vel -> wheel angular vel (rad/s)
-    wheel2accel: SMatrix<f32, 3, 4>,  // Wheel torque (N*m) -> local accel
-    accel2wheel: SMatrix<f32, 4, 3>,  // Local accel -> wheel torque (N*m)
-    inertia_inv: SMatrix<f32, 3, 3>,  // Force -> accel
-    wheel_drive_dirs: SMatrix<f32, 2, 4>,  // Unit drive direction D_i of each wheel (local frame)
-    roller_speed_ref: f32,  // Sum of roller speeds for unit motion along local +y (friction reference)
+    wheel2vel: SMatrix<f32, 3, 4>, // Wheel angular vel (rad/s) -> local vel
+    vel2wheel: SMatrix<f32, 4, 3>, // Local vel -> wheel angular vel (rad/s)
+    wheel2accel: SMatrix<f32, 3, 4>, // Wheel torque (N*m) -> local accel
+    accel2wheel: SMatrix<f32, 4, 3>, // Local accel -> wheel torque (N*m)
+    inertia_inv: SMatrix<f32, 3, 3>, // Force -> accel
+    wheel_drive_dirs: SMatrix<f32, 2, 4>, // Unit drive direction D_i of each wheel (local frame)
+    roller_speed_ref: f32, // Sum of roller speeds for unit motion along local +y (friction reference)
 }
 
 impl RobotModel {
-    pub fn new(
-        params: RobotPhysicalParams,
-    ) -> Result<Self, ControlsError> {
+    pub fn new(params: RobotPhysicalParams) -> Result<Self, ControlsError> {
         let mut model = Self {
             params,
             wheel2vel: SMatrix::zeros(),
@@ -107,10 +103,7 @@ impl RobotModel {
         Ok(model)
     }
 
-    pub fn update_params(
-        &mut self,
-        params: RobotPhysicalParams,
-    ) -> Result<(), ControlsError> {
+    pub fn update_params(&mut self, params: RobotPhysicalParams) -> Result<(), ControlsError> {
         // Each column is D_i stacked ontop of the distance from wheel to robot
         // center. D_i is the 2D unit vector in the robot's CF that points in each
         // wheel's positive direction (starting from the wheel center). Order
@@ -119,29 +112,49 @@ impl RobotModel {
         // Dynamic Trajectory Generation and Control of an Omnidirectional
         // Vehicle.)
         let wheel_mat = SMatrix::<f32, 3, 4>::new(
-            -cosf(params.alpha_rad), -cosf(params.beta_rad),  cosf(params.beta_rad), cosf(params.alpha_rad),
-             sinf(params.alpha_rad), -sinf(params.beta_rad), -sinf(params.beta_rad), sinf(params.alpha_rad),
-             params.l_m            ,  params.l_m           ,  params.l_m           , params.l_m
+            -cosf(params.alpha_rad),
+            -cosf(params.beta_rad),
+            cosf(params.beta_rad),
+            cosf(params.alpha_rad),
+            sinf(params.alpha_rad),
+            -sinf(params.beta_rad),
+            -sinf(params.beta_rad),
+            sinf(params.alpha_rad),
+            params.l_m,
+            params.l_m,
+            params.l_m,
+            params.l_m,
         );
         let linear_wheel2vel = wheel_mat
             .transpose()
             .pseudo_inverse(1e-6)
             .map_err(|_| ControlsError::SingularMatrix)?;
-        let inertia = SMatrix::<f32, 3, 3>::from_diagonal(
-            &SVector::<f32, 3>::new(params.mass_kg, params.mass_kg, params.iz_kgm2),
-        );
+        let inertia = SMatrix::<f32, 3, 3>::from_diagonal(&SVector::<f32, 3>::new(
+            params.mass_kg,
+            params.mass_kg,
+            params.iz_kgm2,
+        ));
         let inertia_inv = inertia.try_inverse().ok_or(ControlsError::SingularMatrix)?;
 
         let wheel_drive_dirs: SMatrix<f32, 2, 4> = wheel_mat.fixed_rows::<2>(0).into();
-        let roller_speed_ref = Self::roller_speed(&wheel_drive_dirs, SVector::<f32, 2>::new(0.0, 1.0));
+        let roller_speed_ref =
+            Self::roller_speed(&wheel_drive_dirs, SVector::<f32, 2>::new(0.0, 1.0));
         if roller_speed_ref < 1e-6 {
             return Err(ControlsError::InvalidInput);
         }
-        let friction = [params.coulomb_xy_n, params.viscous_xy_nspm, params.coulomb_w_nm, params.viscous_w_nmsprad];
-        if friction.iter().any(|f| !(f.is_finite() && *f >= 0.0 && *f <= MAX_FRICTION_PARAM))
+        let friction = [
+            params.coulomb_xy_n,
+            params.viscous_xy_nspm,
+            params.coulomb_w_nm,
+            params.viscous_w_nmsprad,
+        ];
+        if friction
+            .iter()
+            .any(|f| !(f.is_finite() && *f >= 0.0 && *f <= MAX_FRICTION_PARAM))
             || !(params.efficiency_xy >= MIN_EFFICIENCY && params.efficiency_xy <= 1.0)
             || !(params.efficiency_w >= MIN_EFFICIENCY && params.efficiency_w <= 1.0)
-            || !(params.motor_torque_constant_nmpa > 0.0 && params.motor_torque_constant_nmpa.is_finite())
+            || !(params.motor_torque_constant_nmpa > 0.0
+                && params.motor_torque_constant_nmpa.is_finite())
         {
             return Err(ControlsError::InvalidInput);
         }
@@ -183,7 +196,7 @@ impl RobotModel {
     /// [vx_mps, vy_mps, vw_radps]
     pub fn wheel_to_local_vel(
         &self,
-        encoder: &SVector<f32, 4>,  // fl_radps, bl_radps, br_radps, fr_radps
+        encoder: &SVector<f32, 4>, // fl_radps, bl_radps, br_radps, fr_radps
     ) -> SVector<f32, 3> {
         self.wheel2vel * encoder
     }
@@ -192,7 +205,7 @@ impl RobotModel {
     /// [vx_mps, vy_mps, vw_radps]
     pub fn wheel_to_global_vel(
         &self,
-        encoder: &SVector<f32, 4>,  // fl_radps, bl_radps, br_radps, fr_radps
+        encoder: &SVector<f32, 4>, // fl_radps, bl_radps, br_radps, fr_radps
         theta: f32,
     ) -> SVector<f32, 3> {
         self.transform_wheel2vel_global(theta) * encoder
@@ -202,7 +215,7 @@ impl RobotModel {
     /// [ax_mps2, ay_mps2, aw_radps2]
     pub fn wheel_to_local_accel(
         &self,
-        torque: &SVector<f32, 4>,  // fl_nm, bl_nm, br_nm, fr_nm
+        torque: &SVector<f32, 4>, // fl_nm, bl_nm, br_nm, fr_nm
     ) -> SVector<f32, 3> {
         self.wheel2accel * torque
     }
@@ -211,7 +224,7 @@ impl RobotModel {
     /// [ax_mps2, ay_mps2, aw_radps2]
     pub fn wheel_to_global_accel(
         &self,
-        torque: &SVector<f32, 4>,  // fl_nm, bl_nm, br_nm, fr_nm
+        torque: &SVector<f32, 4>, // fl_nm, bl_nm, br_nm, fr_nm
         theta: f32,
     ) -> SVector<f32, 3> {
         self.transform_wheel2accel_global(theta) * torque
@@ -331,7 +344,7 @@ impl Default for RobotModel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core::f32::consts::PI;
+    use core::f32::consts::{FRAC_PI_4, PI};
 
     fn test_params() -> RobotPhysicalParams {
         RobotPhysicalParams {
@@ -359,8 +372,15 @@ mod tests {
         for i in 0..N {
             for j in 0..N {
                 let expected = if i == j { 1.0 } else { 0.0 };
-                assert!((m[(i, j)] - expected).abs() < tol,
-                    "{} [{},{}] = {}, expected {}", label, i, j, m[(i, j)], expected);
+                assert!(
+                    (m[(i, j)] - expected).abs() < tol,
+                    "{} [{},{}] = {}, expected {}",
+                    label,
+                    i,
+                    j,
+                    m[(i, j)],
+                    expected
+                );
             }
         }
     }
@@ -376,7 +396,8 @@ mod tests {
     fn global_vel_transforms_invert() {
         let model = test_model();
         let theta = PI / 4.0;
-        let result = model.transform_wheel2vel_global(theta) * model.transform_vel2wheel_global(theta);
+        let result =
+            model.transform_wheel2vel_global(theta) * model.transform_vel2wheel_global(theta);
         assert_identity(&result, 1e-3, "wheel2vel_global * vel2wheel_global at pi/4");
     }
 
@@ -391,8 +412,13 @@ mod tests {
     fn global_accel_transforms_invert() {
         let model = test_model();
         let theta = -PI / 3.0;
-        let result = model.transform_wheel2accel_global(theta) * model.transform_accel2wheel_global(theta);
-        assert_identity(&result, 1e-3, "wheel2accel_global * accel2wheel_global at -pi/3");
+        let result =
+            model.transform_wheel2accel_global(theta) * model.transform_accel2wheel_global(theta);
+        assert_identity(
+            &result,
+            1e-3,
+            "wheel2accel_global * accel2wheel_global at -pi/3",
+        );
     }
 
     #[test]
@@ -402,8 +428,13 @@ mod tests {
         let wheel = model.transform_vel2wheel_local() * local_vel;
         let out = model.wheel_to_local_vel(&wheel);
         for i in 0..3 {
-            assert!((out[i] - local_vel[i]).abs() < 1e-4,
-                "local vel [{}] = {}, expected {}", i, out[i], local_vel[i]);
+            assert!(
+                (out[i] - local_vel[i]).abs() < 1e-4,
+                "local vel [{}] = {}, expected {}",
+                i,
+                out[i],
+                local_vel[i]
+            );
         }
     }
 
@@ -517,12 +548,17 @@ mod tests {
         assert_eq!(f, SVector::<f32, 3>::zeros());
 
         // At or below the switch-on speeds: off. Just above: full Coulomb.
-        let f = model.friction_comp_force(SVector::<f32, 3>::new(0.0, FRICTION_XY_MIN_SPEED_MPS, 0.0));
+        let f =
+            model.friction_comp_force(SVector::<f32, 3>::new(0.0, FRICTION_XY_MIN_SPEED_MPS, 0.0));
         assert_eq!(f.y, 0.0);
         let v = 1.5 * FRICTION_XY_MIN_SPEED_MPS;
         let f = model.friction_comp_force(SVector::<f32, 3>::new(0.0, v, 0.0));
         assert!((f.y - (p.coulomb_xy_n + p.viscous_xy_nspm * v)).abs() < 1e-5);
-        let f = model.friction_comp_force(SVector::<f32, 3>::new(0.0, 0.0, -FRICTION_W_MIN_SPEED_RADPS));
+        let f = model.friction_comp_force(SVector::<f32, 3>::new(
+            0.0,
+            0.0,
+            -FRICTION_W_MIN_SPEED_RADPS,
+        ));
         assert_eq!(f.z, 0.0);
         let w = 1.5 * FRICTION_W_MIN_SPEED_RADPS;
         let f = model.friction_comp_force(SVector::<f32, 3>::new(0.0, 0.0, -w));
@@ -547,24 +583,36 @@ mod tests {
         let mut model = test_model();
         let mut params = test_params();
         params.efficiency_xy = 0.0;
-        assert_eq!(model.update_params(params).err(), Some(ControlsError::InvalidInput));
+        assert_eq!(
+            model.update_params(params).err(),
+            Some(ControlsError::InvalidInput)
+        );
         let mut params = test_params();
         params.efficiency_w = 1.5;
-        assert_eq!(model.update_params(params).err(), Some(ControlsError::InvalidInput));
+        assert_eq!(
+            model.update_params(params).err(),
+            Some(ControlsError::InvalidInput)
+        );
         let mut params = test_params();
         params.coulomb_xy_n = f32::NAN;
-        assert_eq!(model.update_params(params).err(), Some(ControlsError::InvalidInput));
+        assert_eq!(
+            model.update_params(params).err(),
+            Some(ControlsError::InvalidInput)
+        );
         let mut params = test_params();
         params.viscous_w_nmsprad = -0.1;
-        assert_eq!(model.update_params(params).err(), Some(ControlsError::InvalidInput));
+        assert_eq!(
+            model.update_params(params).err(),
+            Some(ControlsError::InvalidInput)
+        );
     }
 
     #[test]
     fn update_params_no_crash() {
         let mut model = test_model();
         let params = RobotPhysicalParams {
-            alpha_rad: 0.7854,
-            beta_rad: 0.7854,
+            alpha_rad: FRAC_PI_4,
+            beta_rad: FRAC_PI_4,
             l_m: 0.08,
             r_m: 0.03,
             mass_kg: 3.0,
@@ -586,7 +634,10 @@ mod tests {
         let mut model = test_model();
         let mut params = test_params();
         params.mass_kg = 0.0;
-        assert_eq!(model.update_params(params).err(), Some(ControlsError::SingularMatrix));
+        assert_eq!(
+            model.update_params(params).err(),
+            Some(ControlsError::SingularMatrix)
+        );
         // Model is left unchanged on error
         assert_eq!(model.get_params().mass_kg, test_params().mass_kg);
     }
