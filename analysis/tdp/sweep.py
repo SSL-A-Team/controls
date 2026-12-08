@@ -9,15 +9,15 @@ Like calibration/common.py::validate, but:
 * the robot's original values are read first and restored at the end.
 
 Candidate syntax:  LABEL:PARAM=v1,v2,...[;PARAM=v1,...]   (an empty spec = leave as is)
-PARAM is a config.py name (PHYS_FRICTION_MODEL, FB_POS_LINEAR, ...) or numeric id, or
-`bypass` with stage names joined by '+' (stage-test builds; sets STAGE_BYPASS, id 10).
+PARAM is a config.py name (FRICTION_MODEL, EFFICIENCY, FB_POS, ...) or numeric id, or
+`bypass` with stage names joined by '+' (stage-test builds; sets STAGE_BYPASS, id 28).
 The JSON records ids and names (ids differ between firmware stacks).
 
-    # friction A/B (PHYS_FRICTION_MODEL: coulomb_xy, viscous_xy, coulomb_w, viscous_w, eff_xy, eff_w)
+    # friction A/B (FRICTION_MODEL: coulomb_lin, coulomb_ang, viscous_lin, viscous_ang)
     python analysis/tdp/sweep.py --home=0,0,3.14 --heading-ref 3.14 --repeats 3 \
         --out analysis/data/tdp/friction_sweep_r2.json \
-        --candidate "3.97:PHYS_FRICTION_MODEL=3.97,0,0.097,0,0.72,0.72" \
-        --candidate "4.4:PHYS_FRICTION_MODEL=4.4,0,0.097,0,0.72,0.72"
+        --candidate "3.97:FRICTION_MODEL=3.97,0.097,0,0" \
+        --candidate "4.4:FRICTION_MODEL=4.4,0.097,0,0"
 
     # stage bypass ablation (stage-test build)
     python analysis/tdp/sweep.py --home=0,0,3.14 --heading-ref 3.14 --repeats 3 \

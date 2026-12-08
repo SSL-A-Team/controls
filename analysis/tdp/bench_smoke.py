@@ -64,7 +64,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "calibration"))
 import tdp_common as tc  # noqa: E402
-from config import FB_POS_ANGULAR, FRICTION, PARAMS, fmt  # noqa: E402
+from config import FB_POS, FB_POS_VEL_K_ANG, FRICTION, PARAMS, fmt  # noqa: E402
 from field_record import COLUMNS, command_fields, telemetry_row  # noqa: E402
 
 CONTROLS = HERE.parents[1]
@@ -330,18 +330,19 @@ def main():
         differs = [PARAMS[p][0] for p, v in cur.items() if v and any(abs(a - b) > 1e-4 for a, b in zip(v, PARAMS[p][1]))]
         rep.add("params", "match compiled values", "WARN" if differs else "PASS",
                 f"differ: {differs} (set live earlier? reboot clears)" if differs else "all")
-        d, w = PARAMS[FRICTION][1], PARAMS[FB_POS_ANGULAR][1]
+        fb = list(PARAMS[FB_POS][1])
+        fb[FB_POS_VEL_K_ANG] = 0
         # Stand values: no friction FF (unloaded wheels only fight it), and no gyro-rate
         # feedback rate K (the gyro sees no rotation on a stand, so it would add
         # K * w_traj and triple the +-w setpoints).
-        stand = {FRICTION: fmt([0, 0, 0, 0, d[4], d[5]]), FB_POS_ANGULAR: fmt([w[0], w[1], w[2], 0])}
+        stand = {FRICTION: fmt([0, 0, 0, 0]), FB_POS: fmt(fb)}
         changed_params = True
         ok = all(node.set_param(pid, v) for pid, v in stand.items())
         back = {pid: node.get_param(pid) for pid in stand}
         good = ok and all(back[p] and all(abs(a - float(b)) < 1e-4 for a, b in zip(back[p], v.split(",")))
                           for p, v in stand.items())
         rep.add("params", "set + read back", "PASS" if good else "FAIL",
-                "friction FF 0, FB_POS_ANGULAR rate K 0 (stand values)" if good else f"wrote {stand}, read {back}")
+                "friction FF 0, FB_POS angular rate K 0 (stand values)" if good else f"wrote {stand}, read {back}")
         lat = np.array(node.param_latencies) * 1e3
         if len(lat):
             rep.add("params", "service round trip", "PASS" if np.max(lat) < 300 else "WARN",

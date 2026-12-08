@@ -4,7 +4,7 @@ wheel velocity loop, and the kenobi field-test play.
 Radio parameters are live until the robot reboots. Run in a ROS-sourced shell.
 
     python3 analysis/tdp/config.py show -r 2                      # current vs compiled values
-    python3 analysis/tdp/config.py set -r 2 FB_POS_LINEAR 8,2,0.01 # by name or numeric id
+    python3 analysis/tdp/config.py set -r 2 FB_POS 8,8,2,8,0.01,0.01,2 # by name or numeric id
     python3 analysis/tdp/config.py bypass -r 2 ACCEL_FF ROT_COMP  # stage-test builds: stage bypass mask
     python3 analysis/tdp/config.py bypass -r 2                    # clear it
     python3 analysis/tdp/config.py friction-off -r 2              # E3: zero friction FF (keep efficiency)
@@ -32,21 +32,20 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "calibration"))
 from common import get_param, set_param  # noqa: E402
 
-# Radio parameter ids (software-communication robot_parameters.h, controls-simplify).
-# Model-search used other ids (friction 6, pose FB 15/16, wheel loop 17, FF cap 18, slip 19);
-# its recordings' params_*.json carry the old names.
-FRICTION = 5        # PHYS_FRICTION_MODEL: coulomb_xy, viscous_xy, coulomb_w, viscous_w, eff_xy, eff_w
-FB_POS_LINEAR = 6   # K (1/s), MAX (m/s), anti-jitter (m)
-FB_POS_ANGULAR = 7  # K (1/s), MAX (rad/s), anti-jitter (rad), rate K
-STAGE_BYPASS = 10   # stage-test builds only (the FF_WHEEL_SLIP_COMP id); rejected otherwise
+# Radio parameter ids (software-communication robot_parameters.h). Recordings made before the
+# parameter reorganization carry the old ids and names in their params_*.json (friction 5 with
+# efficiency, FB_POS_LINEAR 6, FB_POS_ANGULAR 7, stage bypass 10); model-search used others.
+FRICTION = 3        # FRICTION_MODEL: coulomb_lin (N), coulomb_ang (N*m), viscous_lin, viscous_ang
+EFFICIENCY = 4      # EFFICIENCY: lin, ang
+FB_POS = 14         # K lin, K ang (1/s), MAX lin (m/s), MAX ang (rad/s), anti-jitter lin (m), ang (rad), VEL_K ang
+STAGE_BYPASS = 28   # DEBUG_CONTROL_STAGE_BYPASS_BIT_MASK: stage-test builds only; rejected otherwise
+FB_POS_VEL_K_ANG = 6  # index of the angular rate gain in FB_POS
 
 # id: (name, compiled default) -- controller_params.rs / ateam-controls defaults.rs.
-# FB_WHEEL_VEL (8) and FF_WHEEL_CURRENT_LIMIT (9) still exist in the header but the firmware
-# ignores them: the wheel loop and current clamps are compiled in.
 PARAMS = {
-    FRICTION: ("PHYS_FRICTION_MODEL", [3.97, 0.0, 0.097, 0.0, 0.72, 0.72]),
-    FB_POS_LINEAR: ("FB_POS_LINEAR", [8.0, 2.0, 0.01]),
-    FB_POS_ANGULAR: ("FB_POS_ANGULAR", [8.0, 8.0, 0.01, 2.0]),
+    FRICTION: ("FRICTION_MODEL", [3.97, 0.097, 0.0, 0.0]),
+    EFFICIENCY: ("EFFICIENCY", [0.72, 0.72]),
+    FB_POS: ("FB_POS", [8.0, 8.0, 2.0, 8.0, 0.01, 0.01, 2.0]),
 }
 # present only on stage-test builds: read/restored when the robot answers, otherwise skipped
 OPTIONAL_PARAMS = {STAGE_BYPASS: ("STAGE_BYPASS", [0.0])}
@@ -139,10 +138,9 @@ def cmd_defaults(args):
 
 
 def cmd_friction_off(args):
-    d = PARAMS[FRICTION][1]
-    vals = fmt([0, 0, 0, 0, d[4], d[5]])
+    vals = fmt([0, 0, 0, 0])
     ok = set_param(args.robot, FRICTION, vals)
-    print(f"PHYS_FRICTION_MODEL = {vals}: {'ok' if ok else 'FAILED'}  (restore: config.py defaults -r {args.robot})")
+    print(f"FRICTION_MODEL = {vals}: {'ok' if ok else 'FAILED'}  (restore: config.py defaults -r {args.robot})")
 
 
 def cmd_bypass(args):
@@ -287,7 +285,7 @@ def main():
         p.add_argument("-r", "--robot", type=int, default=2)
     p = sub.add_parser("set")
     p.add_argument("-r", "--robot", type=int, default=2)
-    p.add_argument("param", help="name (e.g. FB_POS_LINEAR) or id")
+    p.add_argument("param", help="name (e.g. FB_POS) or id")
     p.add_argument("values", help="comma separated, e.g. 8,2,0.01")
     p = sub.add_parser("bypass")
     p.add_argument("-r", "--robot", type=int, default=2)
