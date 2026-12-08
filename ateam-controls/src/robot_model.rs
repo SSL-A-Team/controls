@@ -2,19 +2,12 @@ use libm::{sinf, cosf};
 use nalgebra::{SMatrix, SVector};
 use crate::{z_rotation_mat, ControlsError};
 
-/// Commanded linear speed (m/s) at which the linear Coulomb compensation reaches full
-/// strength; it ramps linearly from zero below this. Switching it fully on above
-/// 0.01 m/s instead (static friction near the available force) makes the robot hunt
-/// around a held position with ~2 A current steps. 0.02 m/s still swung the full
-/// force around with the feedback velocity near targets (yaw kicks).
-pub const FRICTION_XY_RAMP_MPS: f32 = 0.05;
-/// Commanded angular speed (rad/s) at which the angular Coulomb compensation reaches
-/// full strength. Its input excludes the gyro-rate feedback (see body_controller.rs),
-/// which otherwise dithered it +/-0.3 rad/s and forced a 0.6 rad/s ramp. At 0.6 a 1 deg heading error (0.15 rad/s P command) got
-/// a quarter of the compensation and stalled in stiction; 0.2 settles to the 0.57 deg
-/// anti-jitter edge, with angular accel jitter 0.9-1.4 rad/s^2 (2.1 before the
-/// feedback exclusion).
-pub const FRICTION_W_RAMP_RADPS: f32 = 0.2;
+/// Commanded linear speed (m/s) above which the full linear friction compensation is
+/// applied; at or below it the linear compensation is off.
+pub const FRICTION_XY_MIN_SPEED_MPS: f32 = 0.01;
+/// Commanded angular speed (rad/s) above which the full angular friction
+/// compensation is applied; at or below it the angular compensation is off.
+pub const FRICTION_W_MIN_SPEED_RADPS: f32 = 0.01;
 /// Largest accepted friction parameter (N, N*s/m, N*m, N*m*s/rad); rejects typos.
 pub const MAX_FRICTION_PARAM: f32 = 10.0;
 /// Smallest accepted output efficiency (bounds the feed-forward gain at 1/MIN_EFFICIENCY).
@@ -281,34 +274,28 @@ impl RobotModel {
     /// points *along* the motion (it is the force needed to overcome friction):
     ///
     /// ```text
-    /// dir   = v_xy / |v_xy|
+    /// dir   = v_xy / |v_xy|   (0 when |v_xy| <= FRICTION_XY_MIN_SPEED_MPS)
     /// k     = friction_direction_factor(dir)
-    /// s_xy  = min(|v_xy| / FRICTION_XY_RAMP_MPS, 1)
-    /// F_x   = dir_x * k * (s_xy * coulomb_xy + viscous_xy * |v_x|)
-    /// F_y   = dir_y * k * (s_xy * coulomb_xy + viscous_xy * |v_y|)
-    /// T_z   = sign(w) * (min(|w| / FRICTION_W_RAMP_RADPS, 1) * coulomb_w + viscous_w * |w|)
+    /// F_x   = dir_x * k * (coulomb_xy + viscous_xy * |v_x|)
+    /// F_y   = dir_y * k * (coulomb_xy + viscous_xy * |v_y|)
+    /// T_z   = sign(w) * (coulomb_w + viscous_w * |w|)   (0 when |w| <= FRICTION_W_MIN_SPEED_RADPS)
     /// ```
-    ///
-    /// The Coulomb terms ramp in linearly with commanded speed (see
-    /// `FRICTION_XY_RAMP_MPS` / `FRICTION_W_RAMP_RADPS`).
     pub fn friction_comp_force(&self, local_vel: SVector<f32, 3>) -> SVector<f32, 3> {
         let p = &self.params;
         let speed = SVector::<f32, 2>::new(local_vel.x, local_vel.y).norm();
-        let (fx, fy) = if speed > 0.0 {
+        let (fx, fy) = if speed > FRICTION_XY_MIN_SPEED_MPS {
             let dir = SVector::<f32, 2>::new(local_vel.x / speed, local_vel.y / speed);
             let k = self.friction_direction_factor(dir);
-            let coulomb = (speed / FRICTION_XY_RAMP_MPS).min(1.0) * p.coulomb_xy_n;
             (
-                dir.x * k * (coulomb + p.viscous_xy_nspm * local_vel.x.abs()),
-                dir.y * k * (coulomb + p.viscous_xy_nspm * local_vel.y.abs()),
+                dir.x * k * (p.coulomb_xy_n + p.viscous_xy_nspm * local_vel.x.abs()),
+                dir.y * k * (p.coulomb_xy_n + p.viscous_xy_nspm * local_vel.y.abs()),
             )
         } else {
             (0.0, 0.0)
         };
         let w = local_vel.z;
-        let tz = if w != 0.0 {
-            let coulomb = (w.abs() / FRICTION_W_RAMP_RADPS).min(1.0) * p.coulomb_w_nm;
-            w.signum() * (coulomb + p.viscous_w_nmsprad * w.abs())
+        let tz = if w.abs() > FRICTION_W_MIN_SPEED_RADPS {
+            w.signum() * (p.coulomb_w_nm + p.viscous_w_nmsprad * w.abs())
         } else {
             0.0
         };
@@ -529,13 +516,17 @@ mod tests {
         let f = model.friction_comp_force(SVector::<f32, 3>::zeros());
         assert_eq!(f, SVector::<f32, 3>::zeros());
 
-        // Below the ramp speeds: Coulomb scales linearly with speed.
-        let v = 0.25 * FRICTION_XY_RAMP_MPS;
+        // At or below the switch-on speeds: off. Just above: full Coulomb.
+        let f = model.friction_comp_force(SVector::<f32, 3>::new(0.0, FRICTION_XY_MIN_SPEED_MPS, 0.0));
+        assert_eq!(f.y, 0.0);
+        let v = 1.5 * FRICTION_XY_MIN_SPEED_MPS;
         let f = model.friction_comp_force(SVector::<f32, 3>::new(0.0, v, 0.0));
-        assert!((f.y - (0.25 * p.coulomb_xy_n + p.viscous_xy_nspm * v)).abs() < 1e-5);
-        let w = 0.5 * FRICTION_W_RAMP_RADPS;
+        assert!((f.y - (p.coulomb_xy_n + p.viscous_xy_nspm * v)).abs() < 1e-5);
+        let f = model.friction_comp_force(SVector::<f32, 3>::new(0.0, 0.0, -FRICTION_W_MIN_SPEED_RADPS));
+        assert_eq!(f.z, 0.0);
+        let w = 1.5 * FRICTION_W_MIN_SPEED_RADPS;
         let f = model.friction_comp_force(SVector::<f32, 3>::new(0.0, 0.0, -w));
-        assert!((f.z + (0.5 * p.coulomb_w_nm + p.viscous_w_nmsprad * w)).abs() < 1e-6);
+        assert!((f.z + (p.coulomb_w_nm + p.viscous_w_nmsprad * w)).abs() < 1e-6);
     }
 
     #[test]

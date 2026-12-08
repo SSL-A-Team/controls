@@ -185,7 +185,9 @@ fn triangular_profile(sd0: f32, ds: f32, sdd: f32, inv_sdd: f32) -> Result<(f32,
     }
 
     let t2 = sqrtf((sdd * ds + 0.5 * sd0 * sd0) * inv_sdd * inv_sdd);
-    let t1 = t2 - sd0 * inv_sdd;
+    // t1 >= 0 whenever braking from sd0 does not overshoot ds (checked by the caller);
+    // a negative value is float rounding when ds is the braking distance.
+    let t1 = (t2 - sd0 * inv_sdd).max(0.0);
     let vpeak = sdd * t2;
     Ok((t1, t2, vpeak))
 }
@@ -213,11 +215,11 @@ fn trapezoidal_profile(sd0: f32, ds: f32, sdd: f32, inv_sdd: f32, sd_max: f32) -
     }
     let t3 = sd_max * inv_sdd;  // breaking time
     let d3 = 0.5 * sd_max * t3;  // distance traveled during the deceleration
-    let d2 = ds - d1 - d3;  // distance traveled during the coast
+    // Coast distance. It is >= 0 whenever the trapezoid applies (peak velocity >= sd_max,
+    // and braking from sd0 does not overshoot ds); a negative value is float rounding,
+    // e.g. when ds is exactly the braking distance from sd0 > sd_max.
+    let d2 = (ds - d1 - d3).max(0.0);
     let t2 = d2 / sd_max;  // coasting time
-    if t1 < 0.0 || t2 < 0.0 || t3 < 0.0 {
-        return Err(ControlsError::NoSolution);
-    }
     Ok((t1, t2, t3, sdd1))
 }
 
@@ -309,13 +311,17 @@ pub(crate) fn solve_1d_pos(s0: f32, sd0: f32, s_trg: f32, sd_max: f32, sdd_max: 
     let mut s = s0;
     let mut sd = sd0;
 
-    // First check if s will need to turn around (change sign in velocity)
+    // First check if s will need to turn around (change sign in velocity):
+    // a. the initial velocity points away from s_trg (or s is already at s_trg), or
+    // b. braking at full deceleration overshoots s_trg.
+    // Decided from the velocity direction and stopping distance rather than the braked
+    // position, which can round to s0 itself for small velocities.
     if sd != 0.0 {
-        // a. check if initial velocity is in the wrong direction
-        // b. check if full brake will overshoot s_trg
         let (brake_time, s_after_full_brake) = compute_brake(s, sd, inv_sdd_max);
-        // Check if full brake position is outside the segment between s0 and s_trg
-        if s_after_full_brake != s_trg && (s_after_full_brake - s).is_sign_positive() == (s_after_full_brake - s_trg).is_sign_positive() {
+        let ds0 = s_trg - s;
+        let moving_toward = sd * ds0 > 0.0;
+        let brake_dist = 0.5 * sd * sd * inv_sdd_max;
+        if !moving_toward || brake_dist > ds0.abs() {
             // The trajectory requires a full brake to rest immediately to turn around
             traj.sdd1 = - sd.signum() * sdd_max;  // acceleration should be in opposite direction of initial velocity
             traj.t2 += brake_time;
@@ -323,11 +329,23 @@ pub(crate) fn solve_1d_pos(s0: f32, sd0: f32, s_trg: f32, sd_max: f32, sdd_max: 
             traj.t4 += brake_time;
             s = s_after_full_brake;
             sd = 0.0;
+            // The brake segment is merged with the following acceleration below, which
+            // must then point the same way (back toward s_trg). If the braked position is
+            // not past s_trg, the overshoot was float rounding: the brake alone ends at
+            // the target.
+            let ds = s_trg - s;
+            if ds == 0.0 || ds.signum() == sd0.signum() {
+                return Ok(traj);
+            }
         }
     }
 
     // Solve triangular profile and check if unconstrained velocity is greater than sd_max
     let ds = s_trg - s;
+    if ds == 0.0 {
+        // At the target at rest.
+        return Ok(traj);
+    }
     let direction = ds.signum();
     let (t1, t2, vpeak) = triangular_profile(sd.abs(), ds.abs(), sdd_max, inv_sdd_max)?;
     if vpeak < sd_max {
@@ -699,5 +717,62 @@ mod tests {
                     "theta < -π: start={} target={} t={} theta={}", start, target_theta, t, theta);
             }
         }
+    }
+
+    #[test]
+    fn pos_overspeed_at_exact_braking_distance() {
+        // Angular axis at the end of a turn, decelerating while above a velocity limit
+        // that was just lowered: the remaining distance is the braking distance, so the
+        // coast is zero and rounded slightly negative.
+        let traj = solve_1d_pos(1.1645707, 5.052097, 1.5707927, 5.044235, 31.415928).unwrap();
+        let (s, sd) = eval_1d_state_at(traj, 1.1645707, 5.052097, 0.0, traj.t4).unwrap();
+        assert!(fabsf(s - 1.5707927) < 1e-4, "s {s}");
+        assert!(fabsf(sd) < 1e-3, "sd {sd}");
+    }
+
+    #[test]
+    fn pos_solves_at_braking_distance_boundary() {
+        // Start exactly at the braking distance from the target, with the velocity limit
+        // below, at, and above the initial speed; it must always solve, end at rest at the
+        // target, and have no negative segment durations.
+        let a = 7.0f32;
+        for i in 0..2000 {
+            let sd0 = 0.01 + 0.0025 * i as f32;
+            let s0 = 0.3 * (i % 7) as f32 - 0.9 + 1e-4 * i as f32;
+            let s_trg = s0 + sd0 * sd0 / (2.0 * a);
+            for vmax in [sd0 * 0.999, sd0, sd0 * 1.001, sd0 * 2.0] {
+                let traj = solve_1d_pos(s0, sd0, s_trg, vmax, a).unwrap_or_else(|e| panic!("{e:?} sd0 {sd0} vmax {vmax}"));
+                assert!(traj.t1 <= traj.t2 && traj.t2 <= traj.t3 && traj.t3 <= traj.t4);
+                let (s, sd) = eval_1d_state_at(traj, s0, sd0, 0.0, traj.t4).unwrap();
+                assert!(fabsf(s - s_trg) < 1e-3 * (1.0 + s_trg.abs()), "s {s} trg {s_trg}");
+                assert!(fabsf(sd) < 1e-3 * (1.0 + sd0), "sd {sd}");
+            }
+        }
+    }
+
+    #[test]
+    fn pos_small_velocity_toward_target_no_false_turnaround() {
+        // The braking displacement of a tiny velocity is below the float resolution of
+        // the position; the profile must still use the actual initial velocity.
+        let (s0, sd0, s_trg, vmax, a) = (-0.16606951f32, -0.00079944235f32, -1.1701027f32, 0.13714969f32, 71.73768f32);
+        let traj = solve_1d_pos(s0, sd0, s_trg, vmax, a).unwrap();
+        let (s, sd) = eval_1d_state_at(traj, s0, sd0, 0.0, traj.t4).unwrap();
+        assert!(fabsf(s - s_trg) < 1e-4, "s {s}");
+        assert!(fabsf(sd) < 1e-4, "sd {sd}");
+        // Peak speed never exceeds the limit.
+        let (_, sd_mid) = eval_1d_state_at(traj, s0, sd0, 0.0, traj.t2).unwrap();
+        assert!(fabsf(sd_mid) <= vmax * 1.0001, "sd_mid {sd_mid}");
+    }
+
+    #[test]
+    fn pos_rounding_turnaround_does_not_reverse() {
+        // Stopping distance exceeds the remaining distance by one ulp, while the braked
+        // position rounds to just short of the target: the brake alone must end there.
+        let (s0, sd0, vmax, a) = (-0.7862508f32, 13.968931f32, 17.233046f32, 99.34539f32);
+        let s_trg = 0.1958332f32;
+        let traj = solve_1d_pos(s0, sd0, s_trg, vmax, a).unwrap();
+        let (s, sd) = eval_1d_state_at(traj, s0, sd0, 0.0, traj.t4).unwrap();
+        assert!(fabsf(s - s_trg) < 1e-4, "s {s}");
+        assert!(fabsf(sd) < 1e-3, "sd {sd}");
     }
 }

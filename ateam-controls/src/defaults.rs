@@ -48,13 +48,18 @@ pub const DEFAULT_PHYS_MOTOR_TORQUE_CONSTANT: f32 = 0.0335;       // N*m/A
 // acceleration steps (accel_steps.py): ~0.8-1.0 linear, ~0.8 rotation.
 // Nov 12, closed-loop 0.2 m moves at 3.5 A (least squares m*a = eff*F - fric):
 // 0.78 forward, 0.73 sideways -> 0.75 (tracking error -40% vs 0.85).
-// Coulomb terms below are efficiency * motor-side friction.
-pub const DEFAULT_PHYS_COULOMB_XY: f32 = 4.5;     // N
+// Coulomb terms are efficiency * motor-side friction.
+// Dec 2, robot 2 on carpet (CONTROLS_TEST_PLAN 1.7 / Phase 4): closed-loop fit
+// (efficiency_friction.py) Coulomb 3.97 N, efficiency 0.90; A/B on the move set
+// tracked best with 3.97 N and efficiency 0.72 (8.8 mm rms vs 13.6 mm with the
+// previous 2.57 N). Rotation terms kept from a reference direct-drive robot scaled
+// to this mass and wheel lever arm (0.097 N*m, 0.72).
+pub const DEFAULT_PHYS_COULOMB_XY: f32 = 3.97;    // N
 pub const DEFAULT_PHYS_VISCOUS_XY: f32 = 0.0;     // N/(m/s)
-pub const DEFAULT_PHYS_COULOMB_W: f32 = 0.1;      // N*m
+pub const DEFAULT_PHYS_COULOMB_W: f32 = 0.097;    // N*m
 pub const DEFAULT_PHYS_VISCOUS_W: f32 = 0.0;      // N*m/(rad/s)
-pub const DEFAULT_PHYS_EFFICIENCY_XY: f32 = 0.75;
-pub const DEFAULT_PHYS_EFFICIENCY_W: f32 = 0.8;
+pub const DEFAULT_PHYS_EFFICIENCY_XY: f32 = 0.72;
+pub const DEFAULT_PHYS_EFFICIENCY_W: f32 = 0.72;
 
 
 

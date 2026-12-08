@@ -7,14 +7,15 @@
    from the KF position (Savitzky-Golay second derivative), and k(dir) is the firmware's
    roller direction factor (1 sideways). The coulomb printed is in the firmware's units
    (ground force for sideways motion, N).
-2. Validate (--validate): the fit only covers the model's terms; on robot 2 the fitted
-   3.7 N tracked worse than 4.5 N. A/B candidate PHYS_FRICTION_MODEL values (radio
-   parameter 5: [coulomb_lin, coulomb_ang, viscous_lin, viscous_ang, eff_lin, eff_ang]) on the
+2. Validate (--validate): the fit only covers the model's terms, so a fitted value
+   can track worse than the compiled one (robot 2, Dec 2: fit 3.97 N / 0.90; 3.97 N with
+   efficiency 0.72 tracked best). A/B candidate PHYS_FRICTION_MODEL values (radio
+   parameter 5: [coulomb_lin, viscous_lin, coulomb_ang, viscous_ang, eff_lin, eff_ang]) on the
    move set and keep the one with the lowest tracking error.
 
     python analysis/calibration/efficiency_friction.py --home=0,0,3.14 --heading-ref 3.14
     python analysis/calibration/efficiency_friction.py --home=0,0,3.14 --heading-ref 3.14 \
-        --skip-fit --validate 4.5,0.1,0,0,0.75,0.8 3.7,0.1,0,0,0.75,0.8
+        --skip-fit --validate 3.97,0,0.097,0,0.72,0.72 3.86,0,0.097,0,0.72,0.72
 """
 
 from __future__ import annotations
@@ -22,13 +23,14 @@ from __future__ import annotations
 import argparse
 import math
 import os
+import re
 import sys
 
 import numpy as np
 from scipy.signal import savgol_filter
 
 sys.path.insert(0, os.path.dirname(__file__))
-from common import M, R, add_common_args, load, move, record_during, validate, wheels  # noqa: E402
+from common import CONTROLS_ROOT, M, R, add_common_args, load, move, record_during, validate, wheels  # noqa: E402
 
 KT = 0.0335  # motor torque constant (N m / A), DF45M024053-A2
 
@@ -71,13 +73,29 @@ def fit(t, g, mass):
     return eff, coulomb, resid, len(sel)
 
 
+# defaults.rs constants (DEFAULT_PHYS_*) in radio parameter 5 order
+FRICTION_CONSTANTS = ("COULOMB_XY", "VISCOUS_XY", "COULOMB_W", "VISCOUS_W", "EFFICIENCY_XY", "EFFICIENCY_W")
+
+
+def current_friction_model():
+    """Compiled PHYS_FRICTION_MODEL defaults from defaults.rs (parameter 5 order)."""
+    src = (CONTROLS_ROOT / "ateam-controls/src/defaults.rs").read_text()
+    vals = []
+    for n in FRICTION_CONSTANTS:
+        m = re.search(rf"DEFAULT_PHYS_{n}: f32 = ([0-9.]+);", src)
+        if not m:
+            raise SystemExit(f"DEFAULT_PHYS_{n} is not a plain number in defaults.rs")
+        vals.append(float(m.group(1)))
+    return vals
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     add_common_args(ap)
     ap.add_argument("--mass", type=float, default=2.7, help="robot mass (kg), DEFAULT_PHYS_MASS")
     ap.add_argument("--no-run", action="store_true", help="fit an existing --out recording")
     ap.add_argument("--validate", nargs="*", default=[],
-                    help="PHYS_FRICTION_MODEL candidates 'coul_lin,coul_ang,visc_lin,visc_ang,eff_lin,eff_ang' to A/B")
+                    help="PHYS_FRICTION_MODEL candidates 'coul_lin,visc_lin,coul_ang,visc_ang,eff_lin,eff_ang' to A/B")
     ap.add_argument("--repeats", type=int, default=2, help="move-set repeats per validation candidate")
     ap.add_argument("--skip-fit", action="store_true", help="only run --validate")
     args = ap.parse_args()
@@ -94,10 +112,23 @@ def main():
         print(f"  coulomb_xy    = {coulomb:.2f} N -> DEFAULT_PHYS_COULOMB_XY (fitted; validate before using)")
         print(f"  (forward motion sees k = {direction_factor(1, 0):.2f} of that)")
         if not args.validate:
-            print("\nnext: --validate with the current values and fitted variants, e.g.\n  --validate "
-                  f"4.5,0,0.1,0,0.75,0.8 {coulomb:.2f},0,0.1,0,{eff:.2f},0.8 4.5,0,0.1,0,{eff:.2f},0.8")
+            cur = current_friction_model()
+            fit_c = [round(coulomb, 2), *cur[1:]]
+            fit_ce = [round(coulomb, 2), *cur[1:4], round(eff, 2), cur[5]]
+            fmt = lambda v: ",".join(f"{x:g}" for x in v)  # noqa: E731
+            print("\nnext: --validate three parameter 5 candidates\n"
+                  "(coulomb_lin, viscous_lin, coulomb_ang, viscous_ang, eff_lin, eff_ang; the fit only\n"
+                  "estimates coulomb_lin and eff_lin, the rest stay at the compiled defaults):\n"
+                  f"  1 compiled defaults          {fmt(cur)}\n"
+                  f"  2 fitted coulomb_lin         {fmt(fit_c)}\n"
+                  f"  3 fitted coulomb_lin + eff   {fmt(fit_ce)}\n"
+                  f"  --skip-fit --validate {fmt(cur)} {fmt(fit_c)} {fmt(fit_ce)}")
     if args.validate:
         validate(args, 5, args.validate, "PHYS_FRICTION_MODEL")
+        print("\nKeep the compiled defaults unless a candidate is better by more than ~1 mm on every\n"
+              "repeat. To adopt one, set these constants (one set for all robots):")
+        for i, name in enumerate(FRICTION_CONSTANTS):
+            print(f"  field {i + 1} -> DEFAULT_PHYS_{name}")
 
 
 if __name__ == "__main__":

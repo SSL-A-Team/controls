@@ -1,0 +1,852 @@
+{
+  "configById": {
+    "Plot!s4_err": {
+      "title": "S4 tracking error (ref - est) [mm, mrad]",
+      "paths": [
+        {
+          "value": "/analysis_stages.err_x_mm",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#1f77b4",
+          "showLine": true,
+          "label": "x"
+        },
+        {
+          "value": "/analysis_stages.err_y_mm",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#ff7f0e",
+          "showLine": true,
+          "label": "y"
+        },
+        {
+          "value": "/analysis_stages.err_theta_mrad",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#2ca02c",
+          "showLine": true,
+          "label": "theta"
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "showPlotValuesInLegend": false,
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "sidebarDimension": 240
+    },
+    "Plot!s4_scale": {
+      "title": "S4 anti-jitter scale (default thresholds)",
+      "paths": [
+        {
+          "value": "/analysis_stages.scale_xy",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#1f77b4",
+          "showLine": true,
+          "label": "xy"
+        },
+        {
+          "value": "/analysis_stages.scale_w",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#ff7f0e",
+          "showLine": true,
+          "label": "w"
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "showPlotValuesInLegend": false,
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "sidebarDimension": 240
+    },
+    "Plot!s7_vel": {
+      "title": "S7 vel_u (robot frame) and S11 compensated command",
+      "paths": [
+        {
+          "value": "/analysis_stages.vel_u_local_x",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#1f77b4",
+          "showLine": true,
+          "label": "vel_u x"
+        },
+        {
+          "value": "/analysis_stages.vel_u_local_y",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#ff7f0e",
+          "showLine": true,
+          "label": "vel_u y"
+        },
+        {
+          "value": "/analysis_stages.vel_comp_x",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#2ca02c",
+          "showLine": true,
+          "label": "comp x"
+        },
+        {
+          "value": "/analysis_stages.vel_comp_y",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#d62728",
+          "showLine": true,
+          "label": "comp y"
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "showPlotValuesInLegend": false,
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "sidebarDimension": 240
+    },
+    "Plot!s7_w": {
+      "title": "S7 vel_u w and S11 w passthrough [rad/s]",
+      "paths": [
+        {
+          "value": "/analysis_stages.vel_u_w",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#1f77b4",
+          "showLine": true,
+          "label": "vel_u w"
+        },
+        {
+          "value": "/analysis_stages.vel_comp_w",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#ff7f0e",
+          "showLine": true,
+          "label": "comp w"
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "showPlotValuesInLegend": false,
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "sidebarDimension": 240
+    },
+    "Plot!s11_gain": {
+      "title": "S11 comp / vel_u (steady: x 1.0, y 1.053)",
+      "paths": [
+        {
+          "value": "/analysis_stages.enc_gain_x",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#1f77b4",
+          "showLine": true,
+          "label": "x"
+        },
+        {
+          "value": "/analysis_stages.enc_gain_y",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#ff7f0e",
+          "showLine": true,
+          "label": "y"
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "showPlotValuesInLegend": false,
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "sidebarDimension": 240
+    },
+    "Plot!s7_acc": {
+      "title": "accel_u (robot frame, motor side)",
+      "paths": [
+        {
+          "value": "/analysis_stages.accel_u_local_x",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#1f77b4",
+          "showLine": true,
+          "label": "x"
+        },
+        {
+          "value": "/analysis_stages.accel_u_local_y",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#ff7f0e",
+          "showLine": true,
+          "label": "y"
+        },
+        {
+          "value": "/analysis_stages.accel_u_w",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#2ca02c",
+          "showLine": true,
+          "label": "w"
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "showPlotValuesInLegend": false,
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "sidebarDimension": 240
+    },
+    "Plot!front_left_vel": {
+      "title": "front_left S9/S11/S12 wheel speed [rad/s]",
+      "paths": [
+        {
+          "value": "/analysis_stages.front_left.vel_kinematic",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#1f77b4",
+          "showLine": true,
+          "label": "kinematic"
+        },
+        {
+          "value": "/analysis_stages.front_left.vel_setpoint",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#ff7f0e",
+          "showLine": true,
+          "label": "setpoint"
+        },
+        {
+          "value": "/analysis_stages.front_left.vel_encoder",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#2ca02c",
+          "showLine": true,
+          "label": "encoder"
+        },
+        {
+          "value": "/analysis_stages.front_left.vel_hall",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#d62728",
+          "showLine": true,
+          "label": "hall"
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "showPlotValuesInLegend": false,
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "sidebarDimension": 240
+    },
+    "Plot!front_left_err": {
+      "title": "front_left S12 speed error [rad/s]",
+      "paths": [
+        {
+          "value": "/analysis_stages.front_left.speed_error",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#1f77b4",
+          "showLine": true,
+          "label": "sp - enc"
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "showPlotValuesInLegend": false,
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "sidebarDimension": 240
+    },
+    "Plot!front_left_cur": {
+      "title": "front_left S9/S13 current [A]",
+      "paths": [
+        {
+          "value": "/analysis_stages.front_left.current_ff",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#1f77b4",
+          "showLine": true,
+          "label": "FF (accel_u)"
+        },
+        {
+          "value": "/analysis_stages.front_left.current_setpoint",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#ff7f0e",
+          "showLine": true,
+          "label": "setpoint"
+        },
+        {
+          "value": "/analysis_stages.front_left.current_loop",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#2ca02c",
+          "showLine": true,
+          "label": "speed loop"
+        },
+        {
+          "value": "/analysis_stages.front_left.current_measured",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#d62728",
+          "showLine": true,
+          "label": "measured |I|"
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "showPlotValuesInLegend": false,
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "sidebarDimension": 240
+    },
+    "Plot!front_left_volt": {
+      "title": "front_left S13 voltage [V]",
+      "paths": [
+        {
+          "value": "/analysis_stages.front_left.voltage_cmd",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#1f77b4",
+          "showLine": true,
+          "label": "command"
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "showPlotValuesInLegend": false,
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "sidebarDimension": 240
+    },
+    "Plot!back_left_vel": {
+      "title": "back_left S9/S11/S12 wheel speed [rad/s]",
+      "paths": [
+        {
+          "value": "/analysis_stages.back_left.vel_kinematic",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#1f77b4",
+          "showLine": true,
+          "label": "kinematic"
+        },
+        {
+          "value": "/analysis_stages.back_left.vel_setpoint",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#ff7f0e",
+          "showLine": true,
+          "label": "setpoint"
+        },
+        {
+          "value": "/analysis_stages.back_left.vel_encoder",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#2ca02c",
+          "showLine": true,
+          "label": "encoder"
+        },
+        {
+          "value": "/analysis_stages.back_left.vel_hall",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#d62728",
+          "showLine": true,
+          "label": "hall"
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "showPlotValuesInLegend": false,
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "sidebarDimension": 240
+    },
+    "Plot!back_left_err": {
+      "title": "back_left S12 speed error [rad/s]",
+      "paths": [
+        {
+          "value": "/analysis_stages.back_left.speed_error",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#1f77b4",
+          "showLine": true,
+          "label": "sp - enc"
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "showPlotValuesInLegend": false,
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "sidebarDimension": 240
+    },
+    "Plot!back_left_cur": {
+      "title": "back_left S9/S13 current [A]",
+      "paths": [
+        {
+          "value": "/analysis_stages.back_left.current_ff",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#1f77b4",
+          "showLine": true,
+          "label": "FF (accel_u)"
+        },
+        {
+          "value": "/analysis_stages.back_left.current_setpoint",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#ff7f0e",
+          "showLine": true,
+          "label": "setpoint"
+        },
+        {
+          "value": "/analysis_stages.back_left.current_loop",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#2ca02c",
+          "showLine": true,
+          "label": "speed loop"
+        },
+        {
+          "value": "/analysis_stages.back_left.current_measured",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#d62728",
+          "showLine": true,
+          "label": "measured |I|"
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "showPlotValuesInLegend": false,
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "sidebarDimension": 240
+    },
+    "Plot!back_left_volt": {
+      "title": "back_left S13 voltage [V]",
+      "paths": [
+        {
+          "value": "/analysis_stages.back_left.voltage_cmd",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#1f77b4",
+          "showLine": true,
+          "label": "command"
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "showPlotValuesInLegend": false,
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "sidebarDimension": 240
+    },
+    "Plot!back_right_vel": {
+      "title": "back_right S9/S11/S12 wheel speed [rad/s]",
+      "paths": [
+        {
+          "value": "/analysis_stages.back_right.vel_kinematic",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#1f77b4",
+          "showLine": true,
+          "label": "kinematic"
+        },
+        {
+          "value": "/analysis_stages.back_right.vel_setpoint",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#ff7f0e",
+          "showLine": true,
+          "label": "setpoint"
+        },
+        {
+          "value": "/analysis_stages.back_right.vel_encoder",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#2ca02c",
+          "showLine": true,
+          "label": "encoder"
+        },
+        {
+          "value": "/analysis_stages.back_right.vel_hall",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#d62728",
+          "showLine": true,
+          "label": "hall"
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "showPlotValuesInLegend": false,
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "sidebarDimension": 240
+    },
+    "Plot!back_right_err": {
+      "title": "back_right S12 speed error [rad/s]",
+      "paths": [
+        {
+          "value": "/analysis_stages.back_right.speed_error",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#1f77b4",
+          "showLine": true,
+          "label": "sp - enc"
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "showPlotValuesInLegend": false,
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "sidebarDimension": 240
+    },
+    "Plot!back_right_cur": {
+      "title": "back_right S9/S13 current [A]",
+      "paths": [
+        {
+          "value": "/analysis_stages.back_right.current_ff",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#1f77b4",
+          "showLine": true,
+          "label": "FF (accel_u)"
+        },
+        {
+          "value": "/analysis_stages.back_right.current_setpoint",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#ff7f0e",
+          "showLine": true,
+          "label": "setpoint"
+        },
+        {
+          "value": "/analysis_stages.back_right.current_loop",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#2ca02c",
+          "showLine": true,
+          "label": "speed loop"
+        },
+        {
+          "value": "/analysis_stages.back_right.current_measured",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#d62728",
+          "showLine": true,
+          "label": "measured |I|"
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "showPlotValuesInLegend": false,
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "sidebarDimension": 240
+    },
+    "Plot!back_right_volt": {
+      "title": "back_right S13 voltage [V]",
+      "paths": [
+        {
+          "value": "/analysis_stages.back_right.voltage_cmd",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#1f77b4",
+          "showLine": true,
+          "label": "command"
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "showPlotValuesInLegend": false,
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "sidebarDimension": 240
+    },
+    "Plot!front_right_vel": {
+      "title": "front_right S9/S11/S12 wheel speed [rad/s]",
+      "paths": [
+        {
+          "value": "/analysis_stages.front_right.vel_kinematic",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#1f77b4",
+          "showLine": true,
+          "label": "kinematic"
+        },
+        {
+          "value": "/analysis_stages.front_right.vel_setpoint",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#ff7f0e",
+          "showLine": true,
+          "label": "setpoint"
+        },
+        {
+          "value": "/analysis_stages.front_right.vel_encoder",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#2ca02c",
+          "showLine": true,
+          "label": "encoder"
+        },
+        {
+          "value": "/analysis_stages.front_right.vel_hall",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#d62728",
+          "showLine": true,
+          "label": "hall"
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "showPlotValuesInLegend": false,
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "sidebarDimension": 240
+    },
+    "Plot!front_right_err": {
+      "title": "front_right S12 speed error [rad/s]",
+      "paths": [
+        {
+          "value": "/analysis_stages.front_right.speed_error",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#1f77b4",
+          "showLine": true,
+          "label": "sp - enc"
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "showPlotValuesInLegend": false,
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "sidebarDimension": 240
+    },
+    "Plot!front_right_cur": {
+      "title": "front_right S9/S13 current [A]",
+      "paths": [
+        {
+          "value": "/analysis_stages.front_right.current_ff",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#1f77b4",
+          "showLine": true,
+          "label": "FF (accel_u)"
+        },
+        {
+          "value": "/analysis_stages.front_right.current_setpoint",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#ff7f0e",
+          "showLine": true,
+          "label": "setpoint"
+        },
+        {
+          "value": "/analysis_stages.front_right.current_loop",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#2ca02c",
+          "showLine": true,
+          "label": "speed loop"
+        },
+        {
+          "value": "/analysis_stages.front_right.current_measured",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#d62728",
+          "showLine": true,
+          "label": "measured |I|"
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "showPlotValuesInLegend": false,
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "sidebarDimension": 240
+    },
+    "Plot!front_right_volt": {
+      "title": "front_right S13 voltage [V]",
+      "paths": [
+        {
+          "value": "/analysis_stages.front_right.voltage_cmd",
+          "enabled": true,
+          "timestampMethod": "headerStamp",
+          "color": "#1f77b4",
+          "showLine": true,
+          "label": "command"
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "showPlotValuesInLegend": false,
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "sidebarDimension": 240
+    }
+  },
+  "globalVariables": {
+    "robot": 0,
+    "team": "blue"
+  },
+  "userNodes": {},
+  "playbackConfig": {
+    "speed": 1.0
+  },
+  "layout": {
+    "direction": "row",
+    "first": {
+      "direction": "column",
+      "first": "Plot!s4_err",
+      "second": {
+        "direction": "column",
+        "first": "Plot!s4_scale",
+        "second": {
+          "direction": "column",
+          "first": "Plot!s7_vel",
+          "second": {
+            "direction": "column",
+            "first": "Plot!s7_w",
+            "second": {
+              "direction": "column",
+              "first": "Plot!s11_gain",
+              "second": "Plot!s7_acc",
+              "splitPercentage": 50.0
+            },
+            "splitPercentage": 33.333333333333336
+          },
+          "splitPercentage": 25.0
+        },
+        "splitPercentage": 20.0
+      },
+      "splitPercentage": 16.666666666666668
+    },
+    "second": {
+      "direction": "row",
+      "first": {
+        "direction": "column",
+        "first": "Plot!front_left_vel",
+        "second": {
+          "direction": "column",
+          "first": "Plot!front_left_err",
+          "second": {
+            "direction": "column",
+            "first": "Plot!front_left_cur",
+            "second": "Plot!front_left_volt",
+            "splitPercentage": 50.0
+          },
+          "splitPercentage": 33.333333333333336
+        },
+        "splitPercentage": 25.0
+      },
+      "second": {
+        "direction": "row",
+        "first": {
+          "direction": "column",
+          "first": "Plot!back_left_vel",
+          "second": {
+            "direction": "column",
+            "first": "Plot!back_left_err",
+            "second": {
+              "direction": "column",
+              "first": "Plot!back_left_cur",
+              "second": "Plot!back_left_volt",
+              "splitPercentage": 50.0
+            },
+            "splitPercentage": 33.333333333333336
+          },
+          "splitPercentage": 25.0
+        },
+        "second": {
+          "direction": "row",
+          "first": {
+            "direction": "column",
+            "first": "Plot!back_right_vel",
+            "second": {
+              "direction": "column",
+              "first": "Plot!back_right_err",
+              "second": {
+                "direction": "column",
+                "first": "Plot!back_right_cur",
+                "second": "Plot!back_right_volt",
+                "splitPercentage": 50.0
+              },
+              "splitPercentage": 33.333333333333336
+            },
+            "splitPercentage": 25.0
+          },
+          "second": {
+            "direction": "column",
+            "first": "Plot!front_right_vel",
+            "second": {
+              "direction": "column",
+              "first": "Plot!front_right_err",
+              "second": {
+                "direction": "column",
+                "first": "Plot!front_right_cur",
+                "second": "Plot!front_right_volt",
+                "splitPercentage": 50.0
+              },
+              "splitPercentage": 33.333333333333336
+            },
+            "splitPercentage": 25.0
+          },
+          "splitPercentage": 50.0
+        },
+        "splitPercentage": 33.333333333333336
+      },
+      "splitPercentage": 25.0
+    },
+    "splitPercentage": 20.0
+  }
+}
