@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, "analysis/calibration")
-from common import move_tracking, set_param  # noqa: E402
+from common import move_tracking, set_friction  # noqa: E402
 
 MOVES = (("fwd", 0.2, 0.0, 0.0), ("side", 0.0, 0.2, 0.0), ("diag90", 0.15, 0.15, 90.0))
 
@@ -42,11 +42,12 @@ def main():
     ap.add_argument("--home", required=True)
     ap.add_argument("--heading-ref", type=float, required=True)
     ap.add_argument("--amax", type=float, nargs="+", default=[1.0, 2.0])
-    ap.add_argument("--friction", default=None, help="PHYS_FRICTION_MODEL to set first (param 5)")
+    ap.add_argument("--friction", default=None,
+                    help="'coul_lin,coul_ang,visc_lin,visc_ang,eff_lin,eff_ang' to set first (FRICTION_MODEL and EFFICIENCY)")
     ap.add_argument("--cycles", type=int, default=3)
     args = ap.parse_args()
-    if args.friction and not set_param(args.robot, 5, args.friction):
-        raise SystemExit("could not set parameter 5")
+    if args.friction and not set_friction(args.robot, args.friction):
+        raise SystemExit("could not set FRICTION_MODEL / EFFICIENCY")
     data = Path("analysis/data/small_move")
     print(f"{'move':7s} {'amax':>4s} {'xy rms':>7s} {'hd rms':>7s} {'reach':>6s} {'final':>6s} "
           f"{'final th':>8s} {'tlim hold':>9s}  trip")

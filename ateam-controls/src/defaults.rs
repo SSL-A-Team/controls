@@ -131,3 +131,7 @@ pub const DEFAULT_ENCODER_STANDSTILL_RADPS: f32 = 0.01;  // 0.01 rad/s
 pub const DEFAULT_ENCODER_STANDSTILL_MPS: f32 = 0.005;  // 5 mm/s
 // Variance of the EKF zero-velocity pseudo-measurement on [vx, vy]
 pub const DEFAULT_EKF_ZUPT_VAR_MPS2: f32 = 0.002*0.002;  // (m/s)^2
+// Time constant of the accelerometer [x, y] bias estimate, learned at standstill
+pub const DEFAULT_ACCEL_BIAS_TAU_S: f32 = 1.0;  // s
+// Gyro rate above which the accelerometer bias is not learned (an off-center IMU sees centripetal acceleration)
+pub const DEFAULT_ACCEL_BIAS_MAX_GYRO_RADPS: f32 = 0.05;  // rad/s

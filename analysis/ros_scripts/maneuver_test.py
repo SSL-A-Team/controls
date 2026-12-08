@@ -50,7 +50,7 @@ def heading_pivot(theta, a):
         m.pivot_max_angular_vel = a.pivot_w
         m.pivot_max_angular_acc = a.pivot_alpha
         m.pivot_orbit_radius = a.radius
-        m.pivot_compute_inset_angle = True
+        m.pivot_inset_angle = a.inset
     return f
 
 
@@ -61,7 +61,7 @@ def point_pivot(px, py, a):
         m.pivot_max_angular_vel = a.pivot_w
         m.pivot_max_angular_acc = a.pivot_alpha
         m.pivot_orbit_radius = a.radius
-        m.pivot_compute_inset_angle = True
+        m.pivot_inset_angle = a.inset
     return f
 
 
@@ -122,6 +122,8 @@ def main():
                     choices=("heading_pivot", "point_pivot", "heading_line", "point_line", "all"))
     ap.add_argument("--turn-deg", type=float, default=60.0, help="pivot turn each way")
     ap.add_argument("--radius", type=float, default=0.12, help="pivot orbit radius (m)")
+    ap.add_argument("--inset", type=float, default=1.1,
+                    help="pivot inset angle (rad) between the orbit tangent and the heading")
     ap.add_argument("--pivot-w", type=float, default=4.0)
     ap.add_argument("--pivot-alpha", type=float, default=10.0)
     ap.add_argument("--point-dist", type=float, default=1.0, help="facing point distance (m)")

@@ -12,6 +12,7 @@ static TrajectoryParams_t test_traj_params() {
   p.max_vel_angular = 3.0f * static_cast<float>(M_PI);
   p.max_accel_linear = 2.0f;
   p.max_accel_angular = 2.0f * static_cast<float>(M_PI);
+  p.xy_sync_angle_precision = 0.01f;
   return p;
 }
 

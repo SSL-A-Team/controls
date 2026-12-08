@@ -12,7 +12,8 @@ implementation (or parameter) differs from the design.
                the angular rate feedback, no position feedback
 --mode open    open-loop maneuvers (*_ACCEL_OPEN_LOOP): reference only
 --mode output  anything else: only S7-S11 are checked
---bypass       stage bypass mask the `stage-test` firmware ran with (radio param 10)
+--bypass       stage bypass mask the `stage-test` firmware ran with
+               (radio parameter DEBUG_CONTROL_STAGE_BYPASS_BIT_MASK)
 --phys k=v     physical parameter overrides when PHYS_* params were changed by radio,
                e.g. --phys coulomb_xy=0 --phys eff_xy=1
 """
