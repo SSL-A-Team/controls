@@ -5,9 +5,10 @@
    real-time estimate error: each applied vision sample compared with the KF estimate
    the robot had at that capture time. At rest this should be ~1 mm; a larger constant
    offset means a bias (e.g. accelerometer) rather than R.
-3. With --r-values, repeats step 2 for each R (radio parameter EKF_MEASUREMENT_STD, id 1,
-   [std_lin_m, std_ang_rad]). Pick the largest R that is close to the best moving
-   error; smaller R trusts vision more, which hurts with noisy multi-camera vision.
+3. With --r-values, repeats step 2 for each R (the vision std of radio parameter
+   EKF_MEASUREMENT_STD, [std_lin_m, std_ang_rad]; its ZUPT std is kept). Pick the
+   largest R that is close to the best moving error; smaller R trusts vision more,
+   which hurts with noisy multi-camera vision.
 
 Run vision_latency.py first: with a wrong latency, small R makes the estimate worse.
 Result -> DEFAULT_EKF_VISION_VAR_M / DEFAULT_EKF_VISION_VAR_RAD (std squared) in
@@ -26,7 +27,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(__file__))
-from common import add_common_args, load, move, record_during, set_param  # noqa: E402
+from common import EKF_MEASUREMENT_STD, add_common_args, get_param, load, move, record_during, set_param  # noqa: E402
 from vision_latency import firmware_default  # noqa: E402
 
 
@@ -53,7 +54,7 @@ def main():
     ap.add_argument("--ekf-delay-ms", type=float, default=firmware_default("DEFAULT_VISION_MAX_AGE_ACCEPTANCE_US"))
     ap.add_argument("--rest", type=float, default=10.0, help="seconds of rest recording")
     ap.add_argument("--r-values", nargs="*", default=[],
-                    help="R std pairs 'lin_m,ang_rad' to compare (sets radio param 1 for each)")
+                    help="R std pairs 'lin_m,ang_rad' to compare (sets EKF_MEASUREMENT_STD for each)")
     args = ap.parse_args()
 
     t, g = record_during(args, [], duration=args.rest)
@@ -61,17 +62,22 @@ def main():
     print(f"vision at rest ({v.sum()} samples): std x {g('vis_x')[v].std() * 1e3:.2f} mm, "
           f"y {g('vis_y')[v].std() * 1e3:.2f} mm, theta {np.degrees(g('vis_th')[v].std()):.3f} deg")
 
+    cur = None
+    if args.r_values:
+        cur = get_param(args.robot, EKF_MEASUREMENT_STD)
+        if cur is None or len(cur) != 3:
+            raise SystemExit(f"could not read EKF_MEASUREMENT_STD (got {cur})")
     moves = [move(args, 0, 0.2), move(args, 0.15, 0.15, 90)]
     for r in args.r_values or [None]:
         if r is not None:
-            if not set_param(args.robot, 1, r):
+            if not set_param(args.robot, EKF_MEASUREMENT_STD, f"{r},{cur[2]:g}"):
                 print(f"R {r}: could not set parameter")
                 continue
         print(f"  R = {r or 'as flashed'}:")
         t, g = record_during(args, moves, duration=36)
         estimate_error(t, g, args.ekf_delay_ms * 1e-3)
     if args.r_values:
-        print("\nreflash (or set param 1 back) to restore the compiled R")
+        print(f"\nreflash (or set EKF_MEASUREMENT_STD back to {','.join(f'{x:g}' for x in cur)}) to restore the compiled R")
 
 
 if __name__ == "__main__":
