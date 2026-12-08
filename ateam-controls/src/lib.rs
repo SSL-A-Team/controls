@@ -1,15 +1,13 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 
-use nalgebra;
-
-pub mod ctypes;
 pub mod bangbang_trajectory;
+pub mod ctypes;
 pub mod defaults;
+pub mod linear_trajectory;
+pub mod pivot_trajectory;
 pub mod robot_model;
 pub mod state_estimation;
 pub mod trajectory;
-pub mod pivot_trajectory;
-pub mod linear_trajectory;
 
 pub type Vector1f = nalgebra::Vector1<f32>;
 pub type Vector2f = nalgebra::Vector2<f32>;
@@ -34,18 +32,13 @@ pub type Matrix8x6f = nalgebra::SMatrix<f32, 8, 6>;
 pub type Rotation3f = nalgebra::Rotation3<f32>;
 
 use core::f32::consts::{PI, TAU};
-use libm::{sinf, cosf, roundf};
-
+use libm::{cosf, roundf, sinf};
 
 /// Rotation matrix around z axis by theta radians
 pub fn z_rotation_mat(theta: f32) -> Matrix3f {
     let c = cosf(theta);
     let s = sinf(theta);
-    Matrix3f::new(
-        c  , -s  , 0.0,
-        s  ,  c  , 0.0,
-        0.0,  0.0, 1.0
-    )
+    Matrix3f::new(c, -s, 0.0, s, c, 0.0, 0.0, 0.0, 1.0)
 }
 
 /// Wrap an angle to the range [-pi, pi]
@@ -149,7 +142,10 @@ mod tests {
             let w = wrap_angle(a);
             let reference = libm::atan2f(sinf(a), cosf(a));
             assert!((-PI..=PI).contains(&w), "{a}: {w} out of range");
-            assert!(wrap_angle(w - reference).abs() < 1e-5, "{a}: {w} vs {reference}");
+            assert!(
+                wrap_angle(w - reference).abs() < 1e-5,
+                "{a}: {w} vs {reference}"
+            );
             a += 0.001;
         }
         assert!(wrap_angle(f32::NAN).is_nan());

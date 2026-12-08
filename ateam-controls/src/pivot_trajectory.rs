@@ -1,10 +1,15 @@
+use crate::bangbang_trajectory::{
+    BangBangTraj1D, eval_1d_accel_at, eval_1d_state_at, solve_1d_pos,
+};
+use crate::defaults::{
+    DEFAULT_PIVOT_ORBIT_INSET_ANGLE, DEFAULT_PIVOT_ORBIT_MAX_ACCEL_ANGULAR,
+    DEFAULT_PIVOT_ORBIT_MAX_VEL_ANGULAR, DEFAULT_PIVOT_ORBIT_RADIUS,
+};
+use crate::sqrtf;
+use crate::trajectory::Trajectory;
+use crate::{ControlsError, Vector3f, Vector6f, wrap_angle};
 use core::f32::consts::PI;
 use libm::{atan2f, cosf, fabsf, sinf};
-use crate::sqrtf;
-use crate::defaults::{DEFAULT_PIVOT_ORBIT_MAX_VEL_ANGULAR, DEFAULT_PIVOT_ORBIT_MAX_ACCEL_ANGULAR, DEFAULT_PIVOT_ORBIT_RADIUS, DEFAULT_PIVOT_ORBIT_INSET_ANGLE};
-use crate::{wrap_angle, ControlsError, Vector3f, Vector6f};
-use crate::bangbang_trajectory::{BangBangTraj1D, solve_1d_pos, eval_1d_state_at, eval_1d_accel_at};
-use crate::trajectory::Trajectory;
 
 /// Two candidate circles tie on travel distance when both orbits cover (close to)
 /// half a revolution; within this tolerance the CCW orbit is preferred.
@@ -17,9 +22,10 @@ const PIVOT_TIE_EPS: f32 = 1e-4;
 /// looks like it is moving forward); with a `Backward` pivot the velocity makes
 /// an obtuse angle with the heading (the robot looks like it is reversing).
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum PivotDirection {
     /// Velocity is acute with the heading (robot drives forward).
+    #[default]
     Forward,
     /// Velocity is obtuse with the heading (robot drives backward).
     Backward,
@@ -34,12 +40,6 @@ impl PivotDirection {
             PivotDirection::Forward => 1.0,
             PivotDirection::Backward => -1.0,
         }
-    }
-}
-
-impl Default for PivotDirection {
-    fn default() -> Self {
-        PivotDirection::Forward
     }
 }
 
@@ -217,13 +217,16 @@ fn solve_face_point(seed: &CircleSeed, r: f32, tx: f32, ty: f32) -> Option<f32> 
         let (cur_cross, cur_dot) = cross_dot(cphi, sphi, ch, sh);
         // A transversal sign change of the cross product with the heading pointing
         // toward (not away from) the target on at least one side is the facing root.
-        let crossing = (prev_cross < 0.0) != (cur_cross < 0.0)
-            && (prev_dot > 0.0 || cur_dot > 0.0);
+        let crossing = (prev_cross < 0.0) != (cur_cross < 0.0) && (prev_dot > 0.0 || cur_dot > 0.0);
         if crossing {
             // The cross product is ~linear over the narrow bracket, so interpolate
             // its zero between the two already-computed samples.
             let denom = prev_cross - cur_cross;
-            let t = if fabsf(denom) > 0.0 { prev_cross / denom } else { 0.5 };
+            let t = if fabsf(denom) > 0.0 {
+                prev_cross / denom
+            } else {
+                0.5
+            };
             return Some(prev_disp + t * (disp - prev_disp));
         }
         prev_cross = cur_cross;
@@ -461,13 +464,8 @@ impl PivotTrajectory {
     /// Evaluate the full robot state `[x, y, θ, ẋ, ẏ, θ̇]` at time `t`, using the
     /// trajectory's internal orbit state at internal time 0.
     pub fn state_at(&self, t: f32) -> Result<Vector6f, ControlsError> {
-        let (phi, phi_dot) = eval_1d_state_at(
-            self.orbit,
-            self.orbit_start,
-            self.orbit_start_dot,
-            0.0,
-            t,
-        )?;
+        let (phi, phi_dot) =
+            eval_1d_state_at(self.orbit, self.orbit_start, self.orbit_start_dot, 0.0, t)?;
 
         let r = self.orbit_radius;
         let c = cosf(phi);
@@ -485,13 +483,8 @@ impl PivotTrajectory {
     /// trajectory's internal orbit state at internal time 0.
     pub fn accel_at(&self, t: f32) -> Result<Vector3f, ControlsError> {
         let phi_ddot = eval_1d_accel_at(self.orbit, t)?;
-        let (phi, phi_dot) = eval_1d_state_at(
-            self.orbit,
-            self.orbit_start,
-            self.orbit_start_dot,
-            0.0,
-            t,
-        )?;
+        let (phi, phi_dot) =
+            eval_1d_state_at(self.orbit, self.orbit_start, self.orbit_start_dot, 0.0, t)?;
 
         let r = self.orbit_radius;
         let c = cosf(phi);
@@ -516,8 +509,7 @@ impl Trajectory for PivotTrajectory {
             self.orbit_start = atan2f(dy, dx);
             let c = cosf(self.orbit_start);
             let s = sinf(self.orbit_start);
-            self.orbit_start_dot =
-                (next[4] * c - next[3] * s) / self.orbit_radius;
+            self.orbit_start_dot = (next[4] * c - next[3] * s) / self.orbit_radius;
         }
         // Shift segment times so t=0 always means "now".
         self.time_shift(-dt);
@@ -538,11 +530,19 @@ mod tests {
     use libm::{atan2f, fabsf, sqrtf};
 
     fn fwd_params() -> PivotParams {
-        PivotParams { inset_angle: 0.0, direction: PivotDirection::Forward, ..PivotParams::default() }
+        PivotParams {
+            inset_angle: 0.0,
+            direction: PivotDirection::Forward,
+            ..PivotParams::default()
+        }
     }
 
     fn fwd_params_with_inset(inset: f32) -> PivotParams {
-        PivotParams { inset_angle: inset, direction: PivotDirection::Forward, ..PivotParams::default() }
+        PivotParams {
+            inset_angle: inset,
+            direction: PivotDirection::Forward,
+            ..PivotParams::default()
+        }
     }
 
     /// Robot at rest with the given heading at `(x, y)`.
@@ -558,8 +558,11 @@ mod tests {
         let end = traj.end_time();
         assert!(end > 0.0);
         let final_state = traj.state_at(end).unwrap();
-        assert!(fabsf(wrap_angle(final_state[2] - target)) < 1e-3,
-            "heading at end: {}", final_state[2]);
+        assert!(
+            fabsf(wrap_angle(final_state[2] - target)) < 1e-3,
+            "heading at end: {}",
+            final_state[2]
+        );
     }
 
     #[test]
@@ -577,18 +580,23 @@ mod tests {
         let inset = PI / 6.0;
         let init = init_state_at(0.3, -0.2, 0.4);
         let target = PI / 2.0;
-        let traj = PivotTrajectory::from_target_heading(init, target, fwd_params_with_inset(inset)).unwrap();
+        let traj = PivotTrajectory::from_target_heading(init, target, fwd_params_with_inset(inset))
+            .unwrap();
         let end = traj.end_time();
         let final_state = traj.state_at(end).unwrap();
-        assert!(fabsf(wrap_angle(final_state[2] - target)) < 1e-3,
-            "heading at end: {}", final_state[2]);
+        assert!(
+            fabsf(wrap_angle(final_state[2] - target)) < 1e-3,
+            "heading at end: {}",
+            final_state[2]
+        );
     }
 
     #[test]
     fn xy_position_on_orbit_at_all_times() {
         let r = PivotParams::default().orbit_radius;
         let init = init_state_at(1.0, 0.5, 0.3);
-        let traj = PivotTrajectory::from_target_heading(init, 0.3 + PI / 2.0, fwd_params()).unwrap();
+        let traj =
+            PivotTrajectory::from_target_heading(init, 0.3 + PI / 2.0, fwd_params()).unwrap();
         let end = traj.end_time();
         for i in 0..=20 {
             let t = end * (i as f32) / 20.0;
@@ -610,7 +618,8 @@ mod tests {
 
     fn check_offset_constant(start_heading: f32, target: f32, inset: f32) {
         let init = init_state_at(0.2, 0.1, start_heading);
-        let traj = PivotTrajectory::from_target_heading(init, target, fwd_params_with_inset(inset)).unwrap();
+        let traj = PivotTrajectory::from_target_heading(init, target, fwd_params_with_inset(inset))
+            .unwrap();
         let end = traj.end_time();
         for i in 0..=20 {
             let t = end * (i as f32) / 20.0;
@@ -618,8 +627,13 @@ mod tests {
             // Orbit angle φ from center to robot.
             let phi = atan2f(state[1] - traj.center_y, state[0] - traj.center_x);
             let offset = wrap_angle(state[2] - phi);
-            assert!(fabsf(wrap_angle(offset - traj.heading_offset)) < 1e-3,
-                "t={}: offset {} != heading_offset {}", t, offset, traj.heading_offset);
+            assert!(
+                fabsf(wrap_angle(offset - traj.heading_offset)) < 1e-3,
+                "t={}: offset {} != heading_offset {}",
+                t,
+                offset,
+                traj.heading_offset
+            );
         }
     }
 
@@ -629,13 +643,22 @@ mod tests {
     fn forward_velocity_acute_with_heading() {
         let inset = PI / 5.0;
         let init = init_state_at(0.0, 0.0, 0.3);
-        let params = PivotParams { inset_angle: inset, direction: PivotDirection::Forward, ..PivotParams::default() };
+        let params = PivotParams {
+            inset_angle: inset,
+            direction: PivotDirection::Forward,
+            ..PivotParams::default()
+        };
         let traj = PivotTrajectory::from_target_heading(init, 0.3 + PI / 2.0, params).unwrap();
         let end = traj.end_time();
         let s = traj.state_at(end / 2.0).unwrap();
         let vel_dir = atan2f(s[4], s[3]);
         let angle = fabsf(wrap_angle(s[2] - vel_dir));
-        assert!(fabsf(angle - inset) < 1e-2, "angle {} != inset {}", angle, inset);
+        assert!(
+            fabsf(angle - inset) < 1e-2,
+            "angle {} != inset {}",
+            angle,
+            inset
+        );
         assert!(angle < PI / 2.0, "forward velocity not acute: {}", angle);
     }
 
@@ -644,13 +667,22 @@ mod tests {
     fn backward_velocity_obtuse_with_heading() {
         let inset = PI / 5.0;
         let init = init_state_at(0.0, 0.0, 0.3);
-        let params = PivotParams { inset_angle: inset, direction: PivotDirection::Backward, ..PivotParams::default() };
+        let params = PivotParams {
+            inset_angle: inset,
+            direction: PivotDirection::Backward,
+            ..PivotParams::default()
+        };
         let traj = PivotTrajectory::from_target_heading(init, 0.3 + PI / 2.0, params).unwrap();
         let end = traj.end_time();
         let s = traj.state_at(end / 2.0).unwrap();
         let vel_dir = atan2f(s[4], s[3]);
         let angle = fabsf(wrap_angle(s[2] - vel_dir));
-        assert!(fabsf(angle - (PI - inset)) < 1e-2, "angle {} != π−inset {}", angle, PI - inset);
+        assert!(
+            fabsf(angle - (PI - inset)) < 1e-2,
+            "angle {} != π−inset {}",
+            angle,
+            PI - inset
+        );
         assert!(angle > PI / 2.0, "backward velocity not obtuse: {}", angle);
     }
 
@@ -658,8 +690,10 @@ mod tests {
     #[test]
     fn inset_angle_is_abs_valued() {
         let init = init_state_at(0.1, -0.2, 0.5);
-        let pos = PivotTrajectory::from_target_heading(init, 1.5, fwd_params_with_inset(0.4)).unwrap();
-        let neg = PivotTrajectory::from_target_heading(init, 1.5, fwd_params_with_inset(-0.4)).unwrap();
+        let pos =
+            PivotTrajectory::from_target_heading(init, 1.5, fwd_params_with_inset(0.4)).unwrap();
+        let neg =
+            PivotTrajectory::from_target_heading(init, 1.5, fwd_params_with_inset(-0.4)).unwrap();
         assert!(fabsf(pos.heading_offset - neg.heading_offset) < 1e-6);
         assert!(fabsf(pos.center_x - neg.center_x) < 1e-6);
         assert!(fabsf(pos.center_y - neg.center_y) < 1e-6);
@@ -686,8 +720,12 @@ mod tests {
         let v = 0.5;
         let init = Vector6f::new(0.0, 0.0, 0.0, v, 0.0, 0.0);
         let traj = PivotTrajectory::from_target_heading(init, PI / 2.0, fwd_params()).unwrap();
-        assert!(fabsf(traj.orbit_start_dot - v / r) < 1e-4,
-            "orbit_start_dot {} != v/r {}", traj.orbit_start_dot, v / r);
+        assert!(
+            fabsf(traj.orbit_start_dot - v / r) < 1e-4,
+            "orbit_start_dot {} != v/r {}",
+            traj.orbit_start_dot,
+            v / r
+        );
         let s0 = traj.state_at(0.0).unwrap();
         assert!(fabsf(s0[3] - v) < 1e-3, "ẋ0: {}", s0[3]);
         assert!(fabsf(s0[4]) < 1e-3, "ẏ0: {}", s0[4]);
@@ -700,8 +738,11 @@ mod tests {
         let v = 0.5;
         let init = Vector6f::new(0.0, 0.0, 0.0, 0.0, v, 0.0);
         let traj = PivotTrajectory::from_target_heading(init, PI / 2.0, fwd_params()).unwrap();
-        assert!(fabsf(traj.orbit_start_dot) < 1e-4,
-            "radial velocity not dropped: {}", traj.orbit_start_dot);
+        assert!(
+            fabsf(traj.orbit_start_dot) < 1e-4,
+            "radial velocity not dropped: {}",
+            traj.orbit_start_dot
+        );
     }
 
     #[test]
@@ -719,8 +760,16 @@ mod tests {
         let target = 3.0 * PI / 4.0;
         let traj = PivotTrajectory::from_target_heading(init, target, fwd_params()).unwrap();
         let displacement = traj.orbit_target - traj.orbit_start;
-        assert!(fabsf(displacement) <= PI + 1e-4, "displacement {} exceeds π", displacement);
-        assert!(displacement > 0.0, "expected CCW short way, got {}", displacement);
+        assert!(
+            fabsf(displacement) <= PI + 1e-4,
+            "displacement {} exceeds π",
+            displacement
+        );
+        assert!(
+            displacement > 0.0,
+            "expected CCW short way, got {}",
+            displacement
+        );
     }
 
     #[test]
@@ -729,8 +778,16 @@ mod tests {
         let init = init_state_at(0.0, 0.0, 0.0);
         let traj = PivotTrajectory::from_target_heading(init, PI, fwd_params()).unwrap();
         let displacement = traj.orbit_target - traj.orbit_start;
-        assert!(displacement > 0.0, "half-revolution not CCW: {}", displacement);
-        assert!(fabsf(displacement - PI) < 1e-3, "displacement {} != π", displacement);
+        assert!(
+            displacement > 0.0,
+            "half-revolution not CCW: {}",
+            displacement
+        );
+        assert!(
+            fabsf(displacement - PI) < 1e-3,
+            "displacement {} != π",
+            displacement
+        );
     }
 
     #[test]
@@ -740,7 +797,8 @@ mod tests {
         let traj = PivotTrajectory::from_target_heading(init, PI - 0.1, fwd_params()).unwrap();
         assert!(traj.orbit.sdd1 >= 0.0);
         // Target just short of −π ⇒ negative (CW) displacement.
-        let traj_neg = PivotTrajectory::from_target_heading(init, -(PI - 0.1), fwd_params()).unwrap();
+        let traj_neg =
+            PivotTrajectory::from_target_heading(init, -(PI - 0.1), fwd_params()).unwrap();
         assert!(traj_neg.orbit.sdd1 <= 0.0);
     }
 
@@ -767,19 +825,33 @@ mod tests {
         let init = init_state_at(1.0, 2.0, 0.0);
         let traj = PivotTrajectory::from_target_heading(init, 0.5, fwd_params()).unwrap();
         assert!(fabsf(traj.center_x - 1.0) < 1e-5, "cx={}", traj.center_x);
-        assert!(fabsf(traj.center_y - (2.0 + r)) < 1e-5, "cy={}", traj.center_y);
+        assert!(
+            fabsf(traj.center_y - (2.0 + r)) < 1e-5,
+            "cy={}",
+            traj.center_y
+        );
     }
 
     #[test]
     fn from_target_point_faces_point() {
         let init = init_state_at(0.0, 0.0, 0.3);
         let target = (2.0_f32, 1.0_f32);
-        let traj = PivotTrajectory::from_target_point(init, target.0, target.1, fwd_params_with_inset(0.3)).unwrap();
+        let traj = PivotTrajectory::from_target_point(
+            init,
+            target.0,
+            target.1,
+            fwd_params_with_inset(0.3),
+        )
+        .unwrap();
         let end = traj.end_time();
         let final_state = traj.state_at(end).unwrap();
         let bearing = atan2f(target.1 - final_state[1], target.0 - final_state[0]);
-        assert!(fabsf(wrap_angle(final_state[2] - bearing)) < 1e-2,
-            "final heading {} does not face target (bearing {})", final_state[2], bearing);
+        assert!(
+            fabsf(wrap_angle(final_state[2] - bearing)) < 1e-2,
+            "final heading {} does not face target (bearing {})",
+            final_state[2],
+            bearing
+        );
     }
 
     #[test]
@@ -789,7 +861,13 @@ mod tests {
         // start heading to keep facing the point.
         let init = init_state_at(0.0, 0.0, 0.0);
         let target = (3.0_f32, 0.0_f32);
-        let traj = PivotTrajectory::from_target_point(init, target.0, target.1, fwd_params_with_inset(0.25)).unwrap();
+        let traj = PivotTrajectory::from_target_point(
+            init,
+            target.0,
+            target.1,
+            fwd_params_with_inset(0.25),
+        )
+        .unwrap();
         let end = traj.end_time();
         let final_state = traj.state_at(end).unwrap();
         let bearing = atan2f(target.1 - final_state[1], target.0 - final_state[0]);
@@ -809,7 +887,13 @@ mod tests {
     fn from_target_point_least_distance_circle() {
         let init = init_state_at(0.0, 0.0, 0.0);
         let target = (-2.0_f32, 0.5_f32);
-        let traj = PivotTrajectory::from_target_point(init, target.0, target.1, fwd_params_with_inset(0.2)).unwrap();
+        let traj = PivotTrajectory::from_target_point(
+            init,
+            target.0,
+            target.1,
+            fwd_params_with_inset(0.2),
+        )
+        .unwrap();
         let displacement = traj.orbit_target - traj.orbit_start;
         // The least-distance solution should be within a full revolution.
         assert!(fabsf(displacement) <= 2.0 * PI + 1e-4);

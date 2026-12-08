@@ -1,8 +1,7 @@
-use core::f32::consts::{FRAC_1_SQRT_2, PI};
-use crate::{ControlsError, Vector3f, Vector6f, sqrtf, wrap_angle};
 use crate::defaults::DEFAULT_XY_TRAJ_SYNC_ANGLE_PRECISION;
 use crate::trajectory::Trajectory;
-
+use crate::{ControlsError, Vector3f, Vector6f, sqrtf, wrap_angle};
+use core::f32::consts::{FRAC_1_SQRT_2, PI};
 
 /// Parameters controlling trajectory velocity/acceleration limits and error tolerances.
 #[repr(C)]
@@ -73,15 +72,30 @@ pub struct BangBangTraj3D {
 
 impl BangBangTraj3D {
     /// Compute optimal bang-bang trajectory to reach a target position from an initial state.
-    pub fn from_target_pos(init_state: Vector6f, target_pos: Vector3f, params: TrajectoryParams) -> Result<Self, ControlsError> {
-        let (x_traj, y_traj) = solve_xy_pos_synced(init_state, target_pos, params, params.xy_sync_angle_precision)?;
+    pub fn from_target_pos(
+        init_state: Vector6f,
+        target_pos: Vector3f,
+        params: TrajectoryParams,
+    ) -> Result<Self, ControlsError> {
+        let (x_traj, y_traj) = solve_xy_pos_synced(
+            init_state,
+            target_pos,
+            params,
+            params.xy_sync_angle_precision,
+        )?;
         // Compute theta target via shortest angular path so the trajectory
         // wraps through +/- pi instead of going the long way around.
         let theta_target = init_state[2] + wrap_angle(target_pos[2] - init_state[2]);
         Ok(BangBangTraj3D {
             x: x_traj,
             y: y_traj,
-            z: solve_1d_pos(init_state[2], init_state[5], theta_target, params.max_vel_angular, params.max_accel_angular)?,
+            z: solve_1d_pos(
+                init_state[2],
+                init_state[5],
+                theta_target,
+                params.max_vel_angular,
+                params.max_accel_angular,
+            )?,
             state: init_state,
         })
     }
@@ -89,7 +103,11 @@ impl BangBangTraj3D {
     /// Compute optimal bang-bang trajectory to reach a target velocity from an
     /// initial full state. Only the velocity components of `init_state` shape the
     /// profile; the full state seeds the trajectory's internal current state.
-    pub fn from_target_vel(init_state: Vector6f, target_vel: Vector3f, params: TrajectoryParams) -> Result<Self, ControlsError> {
+    pub fn from_target_vel(
+        init_state: Vector6f,
+        target_vel: Vector3f,
+        params: TrajectoryParams,
+    ) -> Result<Self, ControlsError> {
         let init_vel = Vector3f::new(init_state[3], init_state[4], init_state[5]);
         let diff = target_vel - init_vel;
         let diff_xy_mag = sqrtf(diff.x * diff.x + diff.y * diff.y);
@@ -111,9 +129,36 @@ impl BangBangTraj3D {
             (zdd, diff.z / zdd)
         };
         Ok(BangBangTraj3D {
-            x: BangBangTraj1D { sdd1: xdd, sdd2: 0.0, sdd3: 0.0, t1: 0.0, t2: x_time, t3: x_time, t4: x_time, sd_final: target_vel.x },
-            y: BangBangTraj1D { sdd1: ydd, sdd2: 0.0, sdd3: 0.0, t1: 0.0, t2: y_time, t3: y_time, t4: y_time, sd_final: target_vel.y },
-            z: BangBangTraj1D { sdd1: zdd, sdd2: 0.0, sdd3: 0.0, t1: 0.0, t2: z_time, t3: z_time, t4: z_time, sd_final: target_vel.z },
+            x: BangBangTraj1D {
+                sdd1: xdd,
+                sdd2: 0.0,
+                sdd3: 0.0,
+                t1: 0.0,
+                t2: x_time,
+                t3: x_time,
+                t4: x_time,
+                sd_final: target_vel.x,
+            },
+            y: BangBangTraj1D {
+                sdd1: ydd,
+                sdd2: 0.0,
+                sdd3: 0.0,
+                t1: 0.0,
+                t2: y_time,
+                t3: y_time,
+                t4: y_time,
+                sd_final: target_vel.y,
+            },
+            z: BangBangTraj1D {
+                sdd1: zdd,
+                sdd2: 0.0,
+                sdd3: 0.0,
+                t1: 0.0,
+                t2: z_time,
+                t3: z_time,
+                t4: z_time,
+                sd_final: target_vel.z,
+            },
             state: init_state,
         })
     }
@@ -184,7 +229,12 @@ pub(crate) fn eval_1d_accel_at(traj: BangBangTraj1D, t: f32) -> Result<f32, Cont
 /// Takes the initial velocity sd0, the desired positive change in position ds, and the bang-bang acceleration sdd.
 /// Returns the positive acceleration time T1, the negative acceleration time T2, and the peak velocity reached Vpeak.
 /// `inv_sdd` is `1 / sdd`, shared by the caller to avoid repeated divisions.
-fn triangular_profile(sd0: f32, ds: f32, sdd: f32, inv_sdd: f32) -> Result<(f32, f32, f32), ControlsError> {
+fn triangular_profile(
+    sd0: f32,
+    ds: f32,
+    sdd: f32,
+    inv_sdd: f32,
+) -> Result<(f32, f32, f32), ControlsError> {
     if sd0 < 0.0 || ds < 0.0 || sdd < 0.0 {
         return Err(ControlsError::InvalidInput);
     }
@@ -200,8 +250,15 @@ fn triangular_profile(sd0: f32, ds: f32, sdd: f32, inv_sdd: f32) -> Result<(f32,
 /// Takes the initial velocity sd0, the desired positive change in position ds, the bang-bang acceleration sdd, and the max velocity constraint sd_max.
 /// Returns the acceleration or deceleration time T1, the coasting time T2, the negative acceleration time T3, and the acceleration used for T1 (sdd1).
 /// `inv_sdd` is `1 / sdd`, shared by the caller to avoid repeated divisions.
-fn trapezoidal_profile(sd0: f32, ds: f32, sdd: f32, inv_sdd: f32, sd_max: f32) -> Result<(f32, f32, f32, f32), ControlsError> {
-    if sd0 < 0.0 || ds <= 0.0 || sdd <= 0.0 || sd_max <= 0.0 {  // allow sd0 to be zero
+fn trapezoidal_profile(
+    sd0: f32,
+    ds: f32,
+    sdd: f32,
+    inv_sdd: f32,
+    sd_max: f32,
+) -> Result<(f32, f32, f32, f32), ControlsError> {
+    if sd0 < 0.0 || ds <= 0.0 || sdd <= 0.0 || sd_max <= 0.0 {
+        // allow sd0 to be zero
         return Err(ControlsError::InvalidInput);
     }
 
@@ -210,21 +267,21 @@ fn trapezoidal_profile(sd0: f32, ds: f32, sdd: f32, inv_sdd: f32, sd_max: f32) -
     let d1;
     let sdd1;
     if sd0 > sd_max {
-        t1 = (sd0 - sd_max) * inv_sdd;  // deceleration time
-        d1 = sd_max * t1 + 0.5 * (sd0 - sd_max) * t1;  // distance traveled during deceleration
+        t1 = (sd0 - sd_max) * inv_sdd; // deceleration time
+        d1 = sd_max * t1 + 0.5 * (sd0 - sd_max) * t1; // distance traveled during deceleration
         sdd1 = -sdd;
     } else {
-        t1 = (sd_max - sd0) * inv_sdd;  // acceleration time
-        d1 = sd0 * t1 + 0.5 * (sd_max - sd0) * t1;  // distance traveled during acceleration
+        t1 = (sd_max - sd0) * inv_sdd; // acceleration time
+        d1 = sd0 * t1 + 0.5 * (sd_max - sd0) * t1; // distance traveled during acceleration
         sdd1 = sdd;
     }
-    let t3 = sd_max * inv_sdd;  // breaking time
-    let d3 = 0.5 * sd_max * t3;  // distance traveled during the deceleration
+    let t3 = sd_max * inv_sdd; // breaking time
+    let d3 = 0.5 * sd_max * t3; // distance traveled during the deceleration
     // Coast distance. It is >= 0 whenever the trapezoid applies (peak velocity >= sd_max,
     // and braking from sd0 does not overshoot ds); a negative value is float rounding,
     // e.g. when ds is exactly the braking distance from sd0 > sd_max.
     let d2 = (ds - d1 - d3).max(0.0);
-    let t2 = d2 / sd_max;  // coasting time
+    let t2 = d2 / sd_max; // coasting time
     Ok((t1, t2, t3, sdd1))
 }
 
@@ -238,18 +295,34 @@ fn compute_brake(s0: f32, sd0: f32, inv_sdd: f32) -> (f32, f32) {
 /// Solve a one-dimensional constant-acceleration bang-bang that brings the
 /// velocity from `sd0` to `sd_target`. Position is unconstrained (velocity-only
 /// target); the profile is a single acceleration segment at `±sdd_max`.
-pub(crate) fn solve_1d_vel(sd0: f32, sd_target: f32, sdd_max: f32) -> Result<BangBangTraj1D, ControlsError> {
+pub(crate) fn solve_1d_vel(
+    sd0: f32,
+    sd_target: f32,
+    sdd_max: f32,
+) -> Result<BangBangTraj1D, ControlsError> {
     if sdd_max <= 0.0 {
         return Err(ControlsError::InvalidInput);
     }
     let diff = sd_target - sd0;
     if diff.abs() < 1e-9 {
         // Already at the target velocity: coast there exactly.
-        return Ok(BangBangTraj1D { sd_final: sd_target, ..Default::default() });
+        return Ok(BangBangTraj1D {
+            sd_final: sd_target,
+            ..Default::default()
+        });
     }
     let sdd = sdd_max * diff.signum();
-    let t = diff / sdd;  // always positive since sdd shares diff's sign
-    Ok(BangBangTraj1D { sdd1: sdd, sdd2: 0.0, sdd3: 0.0, t1: 0.0, t2: t, t3: t, t4: t, sd_final: sd_target })
+    let t = diff / sdd; // always positive since sdd shares diff's sign
+    Ok(BangBangTraj1D {
+        sdd1: sdd,
+        sdd2: 0.0,
+        sdd3: 0.0,
+        t1: 0.0,
+        t2: t,
+        t3: t,
+        t4: t,
+        sd_final: sd_target,
+    })
 }
 
 /// (cos, sin) of the bisection step angles pi/2^(k+3) used by
@@ -274,22 +347,41 @@ const XY_SYNC_ROTATIONS: [(f32, f32); 16] = [
     (1.0, 1.1984225e-05),
 ];
 
-const _: () = assert!(PI / 4.0 / (1u32 << XY_SYNC_ROTATIONS.len()) as f32 <= DEFAULT_XY_TRAJ_SYNC_ANGLE_PRECISION,
-    "XY_SYNC_ROTATIONS is too short for DEFAULT_XY_TRAJ_SYNC_ANGLE_PRECISION");
+const _: () = assert!(
+    PI / 4.0 / (1u32 << XY_SYNC_ROTATIONS.len()) as f32 <= DEFAULT_XY_TRAJ_SYNC_ANGLE_PRECISION,
+    "XY_SYNC_ROTATIONS is too short for DEFAULT_XY_TRAJ_SYNC_ANGLE_PRECISION"
+);
 
 /// Bisect the angle `alpha` that splits the linear velocity/acceleration limits
 /// between X (cos alpha) and Y (sin alpha) so both axes finish at the same time,
 /// to within `precision` rad. `alpha` is tracked as the unit vector
 /// (cos alpha, sin alpha). If `precision` is finer than the last
 /// `XY_SYNC_ROTATIONS` step, bisection stops at the end of the table.
-fn solve_xy_pos_synced(init_state: Vector6f, target_pos: Vector3f, params: TrajectoryParams, precision: f32) -> Result<(BangBangTraj1D, BangBangTraj1D), ControlsError> {
+fn solve_xy_pos_synced(
+    init_state: Vector6f,
+    target_pos: Vector3f,
+    params: TrajectoryParams,
+    precision: f32,
+) -> Result<(BangBangTraj1D, BangBangTraj1D), ControlsError> {
     let (mut cos_alpha, mut sin_alpha) = (FRAC_1_SQRT_2, FRAC_1_SQRT_2);
     // Max angular error of `alpha` relative to the synchronizing direction.
     let mut error_bound = PI / 4.0;
     let mut step = 0;
     loop {
-        let x_traj = solve_1d_pos(init_state[0], init_state[3], target_pos[0], cos_alpha * params.max_vel_linear, cos_alpha * params.max_accel_linear)?;
-        let y_traj = solve_1d_pos(init_state[1], init_state[4], target_pos[1], sin_alpha * params.max_vel_linear, sin_alpha * params.max_accel_linear)?;
+        let x_traj = solve_1d_pos(
+            init_state[0],
+            init_state[3],
+            target_pos[0],
+            cos_alpha * params.max_vel_linear,
+            cos_alpha * params.max_accel_linear,
+        )?;
+        let y_traj = solve_1d_pos(
+            init_state[1],
+            init_state[4],
+            target_pos[1],
+            sin_alpha * params.max_vel_linear,
+            sin_alpha * params.max_accel_linear,
+        )?;
         if error_bound <= precision || step == XY_SYNC_ROTATIONS.len() {
             return Ok((x_traj, y_traj));
         }
@@ -298,15 +390,27 @@ fn solve_xy_pos_synced(init_state: Vector6f, target_pos: Vector3f, params: Traje
         step += 1;
         // Rotate alpha by -/+ error_bound.
         (cos_alpha, sin_alpha) = if x_traj.t4 > y_traj.t4 {
-            (cos_alpha * cos_step + sin_alpha * sin_step, sin_alpha * cos_step - cos_alpha * sin_step)
+            (
+                cos_alpha * cos_step + sin_alpha * sin_step,
+                sin_alpha * cos_step - cos_alpha * sin_step,
+            )
         } else {
-            (cos_alpha * cos_step - sin_alpha * sin_step, sin_alpha * cos_step + cos_alpha * sin_step)
+            (
+                cos_alpha * cos_step - sin_alpha * sin_step,
+                sin_alpha * cos_step + cos_alpha * sin_step,
+            )
         };
     }
 }
 
 /// Solve one-dimensional bang-bang trajectory to reach target position `s_trg`.
-pub(crate) fn solve_1d_pos(s0: f32, sd0: f32, s_trg: f32, sd_max: f32, sdd_max: f32) -> Result<BangBangTraj1D, ControlsError> {
+pub(crate) fn solve_1d_pos(
+    s0: f32,
+    sd0: f32,
+    s_trg: f32,
+    sd_max: f32,
+    sdd_max: f32,
+) -> Result<BangBangTraj1D, ControlsError> {
     if sdd_max <= 0.0 || sd_max <= 0.0 {
         return Err(ControlsError::InvalidInput);
     }
@@ -328,7 +432,7 @@ pub(crate) fn solve_1d_pos(s0: f32, sd0: f32, s_trg: f32, sd_max: f32, sdd_max: 
         let brake_dist = 0.5 * sd * sd * inv_sdd_max;
         if !moving_toward || brake_dist > ds0.abs() {
             // The trajectory requires a full brake to rest immediately to turn around
-            traj.sdd1 = - sd.signum() * sdd_max;  // acceleration should be in opposite direction of initial velocity
+            traj.sdd1 = -sd.signum() * sdd_max; // acceleration should be in opposite direction of initial velocity
             traj.t2 += brake_time;
             traj.t3 += brake_time;
             traj.t4 += brake_time;
@@ -354,9 +458,8 @@ pub(crate) fn solve_1d_pos(s0: f32, sd0: f32, s_trg: f32, sd_max: f32, sdd_max: 
     let direction = ds.signum();
     let (t1, t2, vpeak) = triangular_profile(sd.abs(), ds.abs(), sdd_max, inv_sdd_max)?;
     if vpeak < sd_max {
-
         // accelerate towards target
-        traj.sdd1 = direction * sdd_max;  // NOTE: this could have already been set if brake to zero was added in the beginning of the trajectory, but the acceleration should be in the same direction here if that is the case
+        traj.sdd1 = direction * sdd_max; // NOTE: this could have already been set if brake to zero was added in the beginning of the trajectory, but the acceleration should be in the same direction here if that is the case
         traj.t2 += t1;
         traj.t3 += t1;
         traj.t4 += t1;
@@ -367,15 +470,15 @@ pub(crate) fn solve_1d_pos(s0: f32, sd0: f32, s_trg: f32, sd_max: f32, sdd_max: 
         // traj.t4 += 0.0;
 
         // brake towards target
-        traj.sdd3 = - direction * sdd_max;
+        traj.sdd3 = -direction * sdd_max;
         traj.t4 += t2;
-
     } else {
         // Solve trapezoidal profile
-        let (t1, t2, t3, sdd1) = trapezoidal_profile(sd.abs(), ds.abs(), sdd_max, inv_sdd_max, sd_max)?;
+        let (t1, t2, t3, sdd1) =
+            trapezoidal_profile(sd.abs(), ds.abs(), sdd_max, inv_sdd_max, sd_max)?;
 
         // accelerate or decelerate to max velocity
-        traj.sdd1 = direction * sdd1;  // NOTE: this could have already been set if brake to zero was added in the beginning of the trajectory, but the acceleration should be in the same direction here if that is the case
+        traj.sdd1 = direction * sdd1; // NOTE: this could have already been set if brake to zero was added in the beginning of the trajectory, but the acceleration should be in the same direction here if that is the case
         traj.t2 += t1;
         traj.t3 += t1;
         traj.t4 += t1;
@@ -386,7 +489,7 @@ pub(crate) fn solve_1d_pos(s0: f32, sd0: f32, s_trg: f32, sd_max: f32, sdd_max: 
         traj.t4 += t2;
 
         // brake towards target
-        traj.sdd3 = - direction * sdd_max;
+        traj.sdd3 = -direction * sdd_max;
         traj.t4 += t3;
     }
 
@@ -394,7 +497,13 @@ pub(crate) fn solve_1d_pos(s0: f32, sd0: f32, s_trg: f32, sd_max: f32, sdd_max: 
 }
 
 /// Evaluate one-dimensional trajectory state (position, velocity) at time `t`.
-pub(crate) fn eval_1d_state_at(traj: BangBangTraj1D, s: f32, sd: f32, current_time: f32, t: f32) -> Result<(f32, f32), ControlsError> {
+pub(crate) fn eval_1d_state_at(
+    traj: BangBangTraj1D,
+    s: f32,
+    sd: f32,
+    current_time: f32,
+    t: f32,
+) -> Result<(f32, f32), ControlsError> {
     let mut s = s;
     let mut sd = sd;
     let mut current_time = current_time;
@@ -406,18 +515,21 @@ pub(crate) fn eval_1d_state_at(traj: BangBangTraj1D, s: f32, sd: f32, current_ti
         return Err(ControlsError::InvalidTime);
     }
 
-    for (part_end_time, part_acceleration) in [(traj.t2, traj.sdd1), (traj.t3, traj.sdd2), (traj.t4, traj.sdd3)] {
+    for (part_end_time, part_acceleration) in [
+        (traj.t2, traj.sdd1),
+        (traj.t3, traj.sdd2),
+        (traj.t4, traj.sdd3),
+    ] {
         if current_time < part_end_time {
-            let time_in_part;
-            if t < part_end_time {
-                time_in_part = t - current_time;
+            let time_in_part = if t < part_end_time {
+                t - current_time
             } else {
-                time_in_part = part_end_time - current_time;
-            }
-            s += sd * time_in_part + 0.5 * part_acceleration * time_in_part * time_in_part;  // v * t + 1/2 * a * t^2
-            sd += part_acceleration * time_in_part;  // a * t
+                part_end_time - current_time
+            };
+            s += sd * time_in_part + 0.5 * part_acceleration * time_in_part * time_in_part; // v * t + 1/2 * a * t^2
+            sd += part_acceleration * time_in_part; // a * t
             if t < part_end_time {
-                return Ok((s, sd))  // reached the desired time
+                return Ok((s, sd)); // reached the desired time
             } else {
                 current_time = part_end_time;
             }
@@ -464,11 +576,25 @@ mod tests {
     #[test]
     fn pos_xy_sync_direction_within_precision() {
         // From rest, X and Y finish together when accel is split along the target direction.
-        for (tx, ty) in [(2.0f32, 2.0f32), (1.0, 3.0), (3.0, 1.0), (2.0, 1.9), (-1.5, 0.4)] {
-            let traj = BangBangTraj3D::from_target_pos(Vector6f::zeros(), Vector3f::new(tx, ty, 0.0), test_params()).unwrap();
+        for (tx, ty) in [
+            (2.0f32, 2.0f32),
+            (1.0, 3.0),
+            (3.0, 1.0),
+            (2.0, 1.9),
+            (-1.5, 0.4),
+        ] {
+            let traj = BangBangTraj3D::from_target_pos(
+                Vector6f::zeros(),
+                Vector3f::new(tx, ty, 0.0),
+                test_params(),
+            )
+            .unwrap();
             let alpha = traj.y.sdd1.abs().atan2(traj.x.sdd1.abs());
             let ideal = ty.abs().atan2(tx.abs());
-            assert!(fabsf(alpha - ideal) <= DEFAULT_XY_TRAJ_SYNC_ANGLE_PRECISION + 1e-4, "target ({tx}, {ty}): alpha {alpha} vs ideal {ideal}");
+            assert!(
+                fabsf(alpha - ideal) <= DEFAULT_XY_TRAJ_SYNC_ANGLE_PRECISION + 1e-4,
+                "target ({tx}, {ty}): alpha {alpha} vs ideal {ideal}"
+            );
         }
     }
 
@@ -478,12 +604,24 @@ mod tests {
         // lands within that step of the ideal direction, with a unit-length split.
         let last_step = PI / (1u32 << (XY_SYNC_ROTATIONS.len() + 2)) as f32;
         for (tx, ty) in [(2.0f32, 2.0f32), (1.0, 3.0), (3.0, 1.0), (-1.5, 0.4)] {
-            let (x, y) = solve_xy_pos_synced(Vector6f::zeros(), Vector3f::new(tx, ty, 0.0), test_params(), 0.0).unwrap();
+            let (x, y) = solve_xy_pos_synced(
+                Vector6f::zeros(),
+                Vector3f::new(tx, ty, 0.0),
+                test_params(),
+                0.0,
+            )
+            .unwrap();
             let alpha = y.sdd1.abs().atan2(x.sdd1.abs());
             let ideal = ty.abs().atan2(tx.abs());
-            assert!(fabsf(alpha - ideal) <= last_step + 1e-5, "target ({tx}, {ty}): alpha {alpha} vs ideal {ideal}");
+            assert!(
+                fabsf(alpha - ideal) <= last_step + 1e-5,
+                "target ({tx}, {ty}): alpha {alpha} vs ideal {ideal}"
+            );
             let norm = sqrtf(x.sdd1 * x.sdd1 + y.sdd1 * y.sdd1) / test_params().max_accel_linear;
-            assert!(fabsf(norm - 1.0) < 1e-5, "target ({tx}, {ty}): |(cos, sin)| = {norm}");
+            assert!(
+                fabsf(norm - 1.0) < 1e-5,
+                "target ({tx}, {ty}): |(cos, sin)| = {norm}"
+            );
         }
     }
 
@@ -644,7 +782,10 @@ mod tests {
         assert!((st[0] - 1.3).abs() < 1e-3, "x drifted: {}", st[0]);
         assert!((st[1] - 0.7).abs() < 1e-3, "y drifted: {}", st[1]);
         assert!((st[2] - 1.1).abs() < 1e-3, "theta drifted: {}", st[2]);
-        assert!(st[3].abs() < 1e-6 && st[4].abs() < 1e-6 && st[5].abs() < 1e-6, "residual velocity");
+        assert!(
+            st[3].abs() < 1e-6 && st[4].abs() < 1e-6 && st[5].abs() < 1e-6,
+            "residual velocity"
+        );
     }
 
     #[test]
@@ -691,17 +832,26 @@ mod tests {
             let t = end * (i as f32) / (n as f32);
             let st = traj.state_at(t).unwrap();
             let theta = st[2];
-            assert!(fabsf(theta) > PI / 2.0,
-                "theta crossed through 0 at sample {} (t={}, theta={})", i, t, theta);
+            assert!(
+                fabsf(theta) > PI / 2.0,
+                "theta crossed through 0 at sample {} (t={}, theta={})",
+                i,
+                t,
+                theta
+            );
         }
     }
 
     #[test]
     fn theta_stays_within_pi_bounds() {
         let cases: &[(f32, f32)] = &[
-            (0.0, 2.5), (0.0, -2.5),
-            (2.8, -2.8), (-2.8, 2.8),
-            (1.0, -1.0), (3.0, 0.5), (-3.0, -0.5),
+            (0.0, 2.5),
+            (0.0, -2.5),
+            (2.8, -2.8),
+            (-2.8, 2.8),
+            (1.0, -1.0),
+            (3.0, 0.5),
+            (-3.0, -0.5),
         ];
 
         let params = test_params();
@@ -717,10 +867,22 @@ mod tests {
                 let t = end * (i as f32) / (n as f32);
                 let st = traj.state_at(t).unwrap();
                 let theta = st[2];
-                assert!(theta <= PI + 1e-3,
-                    "theta > π: start={} target={} t={} theta={}", start, target_theta, t, theta);
-                assert!(theta >= -PI - 1e-3,
-                    "theta < -π: start={} target={} t={} theta={}", start, target_theta, t, theta);
+                assert!(
+                    theta <= PI + 1e-3,
+                    "theta > π: start={} target={} t={} theta={}",
+                    start,
+                    target_theta,
+                    t,
+                    theta
+                );
+                assert!(
+                    theta >= -PI - 1e-3,
+                    "theta < -π: start={} target={} t={} theta={}",
+                    start,
+                    target_theta,
+                    t,
+                    theta
+                );
             }
         }
     }
@@ -747,10 +909,14 @@ mod tests {
             let s0 = 0.3 * (i % 7) as f32 - 0.9 + 1e-4 * i as f32;
             let s_trg = s0 + sd0 * sd0 / (2.0 * a);
             for vmax in [sd0 * 0.999, sd0, sd0 * 1.001, sd0 * 2.0] {
-                let traj = solve_1d_pos(s0, sd0, s_trg, vmax, a).unwrap_or_else(|e| panic!("{e:?} sd0 {sd0} vmax {vmax}"));
+                let traj = solve_1d_pos(s0, sd0, s_trg, vmax, a)
+                    .unwrap_or_else(|e| panic!("{e:?} sd0 {sd0} vmax {vmax}"));
                 assert!(traj.t1 <= traj.t2 && traj.t2 <= traj.t3 && traj.t3 <= traj.t4);
                 let (s, sd) = eval_1d_state_at(traj, s0, sd0, 0.0, traj.t4).unwrap();
-                assert!(fabsf(s - s_trg) < 1e-3 * (1.0 + s_trg.abs()), "s {s} trg {s_trg}");
+                assert!(
+                    fabsf(s - s_trg) < 1e-3 * (1.0 + s_trg.abs()),
+                    "s {s} trg {s_trg}"
+                );
                 assert!(fabsf(sd) < 1e-3 * (1.0 + sd0), "sd {sd}");
             }
         }
@@ -760,7 +926,13 @@ mod tests {
     fn pos_small_velocity_toward_target_no_false_turnaround() {
         // The braking displacement of a tiny velocity is below the float resolution of
         // the position; the profile must still use the actual initial velocity.
-        let (s0, sd0, s_trg, vmax, a) = (-0.16606951f32, -0.00079944235f32, -1.1701027f32, 0.13714969f32, 71.73768f32);
+        let (s0, sd0, s_trg, vmax, a) = (
+            -0.16606951f32,
+            -0.00079944235f32,
+            -1.1701027f32,
+            0.13714969f32,
+            71.73768f32,
+        );
         let traj = solve_1d_pos(s0, sd0, s_trg, vmax, a).unwrap();
         let (s, sd) = eval_1d_state_at(traj, s0, sd0, 0.0, traj.t4).unwrap();
         assert!(fabsf(s - s_trg) < 1e-4, "s {s}");

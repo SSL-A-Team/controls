@@ -1,4 +1,4 @@
-use nalgebra::{Vector2, Vector3, Vector4, SVector, Matrix3, Matrix3x4, Matrix4x3};
+use nalgebra::{Matrix3, Matrix3x4, Matrix4x3, SVector, Vector2, Vector3, Vector4};
 
 #[repr(C)]
 #[derive(Clone, Copy, Default, Debug)]
@@ -29,7 +29,11 @@ pub struct Vector3C {
 
 impl From<Vector3<f32>> for Vector3C {
     fn from(v: Vector3<f32>) -> Self {
-        Vector3C {x: v.x, y: v.y, z: v.z}
+        Vector3C {
+            x: v.x,
+            y: v.y,
+            z: v.z,
+        }
     }
 }
 
@@ -50,7 +54,12 @@ pub struct Vector4C {
 
 impl From<Vector4<f32>> for Vector4C {
     fn from(v: Vector4<f32>) -> Self {
-        Vector4C {x: v.x, y: v.y, z: v.z, w: v.w}
+        Vector4C {
+            x: v.x,
+            y: v.y,
+            z: v.z,
+            w: v.w,
+        }
     }
 }
 
