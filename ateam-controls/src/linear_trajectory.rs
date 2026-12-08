@@ -1,27 +1,24 @@
-use libm::{atan2f, fabsf};
-use crate::sqrtf;
-use crate::bangbang_trajectory::{BangBangTraj1D, solve_1d_pos, solve_1d_vel, eval_1d_state_at, eval_1d_accel_at};
+use crate::bangbang_trajectory::{
+    BangBangTraj1D, eval_1d_accel_at, eval_1d_state_at, solve_1d_pos, solve_1d_vel,
+};
 use crate::defaults::DEFAULT_CONTROL_DT_US;
-use crate::{ControlsError, Vector2f, Vector3f, Vector6f, wrap_angle};
+use crate::sqrtf;
 use crate::trajectory::Trajectory;
+use crate::{ControlsError, Vector2f, Vector3f, Vector6f, wrap_angle};
+use libm::{atan2f, fabsf};
 
 /// How the heading axis of a [`LinearTrajectory`] is driven.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum LinearHeadingMode {
     /// Heading follows a fixed bang-bang to a constant target heading
     /// (`LinearTrajectory::from_line`).
+    #[default]
     Fixed = 0,
     /// Heading continuously faces a fixed global point: a bounded-rate angular
     /// servo acquires the line-of-sight and then tracks it lag-free
     /// (`LinearTrajectory::from_point`).
     FacePoint = 1,
-}
-
-impl Default for LinearHeadingMode {
-    fn default() -> Self {
-        LinearHeadingMode::Fixed
-    }
 }
 
 /// Parameters controlling a line-following trajectory.
@@ -138,7 +135,13 @@ impl LinearTrajectory {
         let theta0 = init_state[2];
         let thetad0 = init_state[5];
         let theta_target = theta0 + wrap_angle(target_theta - theta0);
-        traj.traj_theta = solve_1d_pos(theta0, thetad0, theta_target, params.max_vel_angular, params.max_accel_angular)?;
+        traj.traj_theta = solve_1d_pos(
+            theta0,
+            thetad0,
+            theta_target,
+            params.max_vel_angular,
+            params.max_accel_angular,
+        )?;
         traj.heading_mode = LinearHeadingMode::Fixed;
         traj.heading_end_time = traj.traj_theta.t4;
         Ok(traj)
@@ -234,7 +237,8 @@ impl LinearTrajectory {
         // Colinear velocity at the engagement time, seeding the accel profile so it
         // works whether or not braking has finished by then.
         let (_, vs_at_start) = eval_1d_state_at(traj_colinear, s0, vs0, 0.0, t_start)?;
-        let mut traj_colinear_accel = solve_1d_vel(vs_at_start, line_vel, params.max_accel_colinear)?;
+        let mut traj_colinear_accel =
+            solve_1d_vel(vs_at_start, line_vel, params.max_accel_colinear)?;
         traj_colinear_accel.time_shift(t_start);
 
         Ok(LinearTrajectory {
@@ -289,7 +293,14 @@ impl LinearTrajectory {
     pub fn state_at(&self, t: f32) -> Result<Vector6f, ControlsError> {
         let (pos, vel, _acc) = self.kinematics_at(t)?;
         let (theta, thetad, _thetadd) = self.heading_at(t)?;
-        Ok(Vector6f::new(pos.x, pos.y, wrap_angle(theta), vel.x, vel.y, thetad))
+        Ok(Vector6f::new(
+            pos.x,
+            pos.y,
+            wrap_angle(theta),
+            vel.x,
+            vel.y,
+            thetad,
+        ))
     }
 
     /// Evaluate the acceleration command `[ẍ, ÿ, θ̈]` at time `t`.
@@ -330,13 +341,17 @@ impl LinearTrajectory {
     fn heading_at(&self, t: f32) -> Result<(f32, f32, f32), ControlsError> {
         match self.heading_mode {
             LinearHeadingMode::Fixed => {
-                let (theta, thetad) = eval_1d_state_at(self.traj_theta, self.state[2], self.state[5], 0.0, t)?;
+                let (theta, thetad) =
+                    eval_1d_state_at(self.traj_theta, self.state[2], self.state[5], 0.0, t)?;
                 let thetadd = eval_1d_accel_at(self.traj_theta, t)?;
                 Ok((theta, thetad, thetadd))
             }
             LinearHeadingMode::FacePoint => self.face_point_heading_at(
                 t,
-                AngularLimits { max_vel: self.heading_max_vel, max_accel: self.heading_max_accel },
+                AngularLimits {
+                    max_vel: self.heading_max_vel,
+                    max_accel: self.heading_max_accel,
+                },
             ),
         }
     }
@@ -345,7 +360,11 @@ impl LinearTrajectory {
     /// (`self.state[2]/[5]`) forward to time `t`, returning `(θ, θ̇, θ̈)`. The
     /// servo acquires the line-of-sight at a bounded rate then tracks it lag-free
     /// using the closed-form LOS angular velocity/acceleration as feed-forward.
-    fn face_point_heading_at(&self, t: f32, lim: AngularLimits) -> Result<(f32, f32, f32), ControlsError> {
+    fn face_point_heading_at(
+        &self,
+        t: f32,
+        lim: AngularLimits,
+    ) -> Result<(f32, f32, f32), ControlsError> {
         if t <= 0.0 {
             // At t = 0 report the seed heading and the instantaneous command.
             let (_, _, thetadd) = self.servo_command(0.0, self.state[2], self.state[5], lim)?;
@@ -372,7 +391,13 @@ impl LinearTrajectory {
     /// `t` given the current `(θ, θ̇)`. Combines the line-of-sight feed-forward
     /// `φ̈` with a time-optimal relative-frame correction, clamped to the angular
     /// limits. Returns `(φ, φ̇, θ̈_cmd)`.
-    fn servo_command(&self, t: f32, theta: f32, thetad: f32, lim: AngularLimits) -> Result<(f32, f32, f32), ControlsError> {
+    fn servo_command(
+        &self,
+        t: f32,
+        theta: f32,
+        thetad: f32,
+        lim: AngularLimits,
+    ) -> Result<(f32, f32, f32), ControlsError> {
         let (pos, vel, acc) = self.kinematics_at(t)?;
         let (phi, phi_dot, phi_ddot) = los_state(self.target_point, pos, vel, acc);
 
@@ -388,7 +413,14 @@ impl LinearTrajectory {
     /// Advance the servo one sub-step of length `h` from sub-step start time `t`
     /// with state `(θ, θ̇)`. Returns the next `(θ, θ̇, θ̈)` with `θ̇` clamped to the
     /// angular velocity limit.
-    fn servo_step(&self, t: f32, theta: f32, thetad: f32, h: f32, lim: AngularLimits) -> Result<(f32, f32, f32), ControlsError> {
+    fn servo_step(
+        &self,
+        t: f32,
+        theta: f32,
+        thetad: f32,
+        h: f32,
+        lim: AngularLimits,
+    ) -> Result<(f32, f32, f32), ControlsError> {
         let (_phi, _phi_dot, theta_ddot_cmd) = self.servo_command(t, theta, thetad, lim)?;
 
         // Integrate velocity with the velocity-limit clamp, then recover the
@@ -408,8 +440,8 @@ impl LinearTrajectory {
             max_vel: self.heading_max_vel,
             max_accel: self.heading_max_accel,
         };
-        const E_TOL: f32 = 1e-3;       // rad
-        const EDOT_TOL: f32 = 1e-2;    // rad/s
+        const E_TOL: f32 = 1e-3; // rad
+        const EDOT_TOL: f32 = 1e-2; // rad/s
         let pos_end = self.traj_perp.t4.max(self.traj_colinear_accel.t4);
         let horizon = pos_end + 5.0;
         let dt = DEFAULT_CONTROL_DT_US as f32 * 1e-6;
@@ -436,7 +468,6 @@ impl LinearTrajectory {
         }
         horizon
     }
-
 
     /// Colinear position/velocity at time `t`, composing the brake and accelerate
     /// profiles with the handoff at `colinear_accel_start_time`.
@@ -497,7 +528,13 @@ fn perp_of(dir: Vector2f) -> Vector2f {
 
 /// Clamp a scalar to `[lo, hi]`.
 fn clamp(v: f32, lo: f32, hi: f32) -> f32 {
-    if v < lo { lo } else if v > hi { hi } else { v }
+    if v < lo {
+        lo
+    } else if v > hi {
+        hi
+    } else {
+        v
+    }
 }
 
 /// Closed-form line-of-sight angle `φ` toward `target` from position `pos`, plus
@@ -530,8 +567,8 @@ fn los_state(target: Vector2f, pos: Vector2f, vel: Vector2f, acc: Vector2f) -> (
 /// `s = e + ė·|ė|/(2a)`; a small deadband near the origin returns zero so the
 /// caller's feed-forward yields lag-free tracking without chatter.
 fn min_time_accel(e: f32, edot: f32, a: f32) -> f32 {
-    const E_DEAD: f32 = 1e-3;     // rad
-    const EDOT_DEAD: f32 = 1e-2;  // rad/s
+    const E_DEAD: f32 = 1e-3; // rad
+    const EDOT_DEAD: f32 = 1e-2; // rad/s
     if fabsf(e) < E_DEAD && fabsf(edot) < EDOT_DEAD {
         return 0.0;
     }
@@ -551,7 +588,12 @@ fn min_time_accel(e: f32, edot: f32, a: f32) -> f32 {
 
 /// Project a full robot state into the line frame, returning colinear position,
 /// colinear velocity, perpendicular position, and perpendicular velocity.
-fn project(state: Vector6f, start_point: Vector2f, line_dir: Vector2f, perp_dir: Vector2f) -> (f32, f32, f32, f32) {
+fn project(
+    state: Vector6f,
+    start_point: Vector2f,
+    line_dir: Vector2f,
+    perp_dir: Vector2f,
+) -> (f32, f32, f32, f32) {
     let rel = Vector2f::new(state[0] - start_point.x, state[1] - start_point.y);
     let vel = Vector2f::new(state[3], state[4]);
     let s = rel.dot(&line_dir);
@@ -568,7 +610,7 @@ fn smallest_root_in(accel: f32, vel: f32, c0: f32, dur: f32) -> Option<f32> {
     let mut consider = |t: f32| {
         if t >= -1e-6 && t <= dur + 1e-6 {
             let t = if t < 0.0 { 0.0 } else { t };
-            if best.map_or(true, |b| t < b) {
+            if best.is_none_or(|b| t < b) {
                 best = Some(t);
             }
         }
@@ -682,7 +724,9 @@ mod tests {
         let dir = Vector2f::new(1.0, 0.0);
         let line_vel = 1.5;
         let target_theta = 0.0;
-        let traj = LinearTrajectory::from_line(init, target_theta, start, dir, line_vel, test_params()).unwrap();
+        let traj =
+            LinearTrajectory::from_line(init, target_theta, start, dir, line_vel, test_params())
+                .unwrap();
         let end = traj.end_time();
         assert!(end > 0.0);
         let final_state = traj.state_at(end).unwrap();
@@ -721,7 +765,8 @@ mod tests {
         let dir = Vector2f::new(0.0, 1.0);
         let start = Vector2f::new(0.0, 0.0);
         let init = Vector6f::new(0.05, 0.0, PI / 2.0, 0.0, 0.0, 0.0);
-        let traj = LinearTrajectory::from_line(init, PI / 2.0, start, dir, 2.0, test_params()).unwrap();
+        let traj =
+            LinearTrajectory::from_line(init, PI / 2.0, start, dir, 2.0, test_params()).unwrap();
         assert_eq!(traj.colinear_accel_start_time, 0.0);
         let final_state = traj.state_at(traj.end_time()).unwrap();
         assert!(perp_dist(final_state, start, dir).abs() < 1e-2);
@@ -736,7 +781,8 @@ mod tests {
         let start = Vector2f::new(0.5, -0.5);
         let init = Vector6f::new(-1.0, 1.0, 0.0, 0.0, 0.0, 0.0);
         let line_vel = 1.0;
-        let traj = LinearTrajectory::from_line(init, theta, start, dir, line_vel, test_params()).unwrap();
+        let traj =
+            LinearTrajectory::from_line(init, theta, start, dir, line_vel, test_params()).unwrap();
         let final_state = traj.state_at(traj.end_time()).unwrap();
         assert!(perp_dist(final_state, start, dir).abs() < 1e-2);
         assert!(wrap_angle(final_state[2] - theta).abs() < 1e-2);
@@ -749,7 +795,8 @@ mod tests {
         let start = Vector2f::new(0.0, 0.0);
         let init = Vector6f::new(0.0, 1.0, 0.0, 0.0, 0.0, 0.0);
         let line_vel = 1.5;
-        let traj = LinearTrajectory::from_line(init, 0.0, start, dir, line_vel, test_params()).unwrap();
+        let traj =
+            LinearTrajectory::from_line(init, 0.0, start, dir, line_vel, test_params()).unwrap();
         let end = traj.end_time();
         // Well past the end the robot remains on the line at target speed.
         let late = traj.state_at(end + 2.0).unwrap();
@@ -765,7 +812,8 @@ mod tests {
         let dir = Vector2f::new(1.0, 0.0);
         let start = Vector2f::new(0.0, 0.0);
         let init = Vector6f::new(0.0, 1.0, 0.0, 0.0, 0.0, 0.0);
-        let mut traj = LinearTrajectory::from_line(init, 0.0, start, dir, 1.5, test_params()).unwrap();
+        let mut traj =
+            LinearTrajectory::from_line(init, 0.0, start, dir, 1.5, test_params()).unwrap();
         let predicted = traj.state_at(0.01).unwrap();
         traj.tick(0.01);
         let (sampled, _) = traj.sample();
@@ -785,8 +833,13 @@ mod tests {
     fn from_point_rejects_start_on_point() {
         let init = Vector6f::new(1.0, 1.0, 0.0, 0.0, 0.0, 0.0);
         let res = LinearTrajectory::from_point(
-            init, 1.0, 1.0,
-            Vector2f::new(0.0, 0.0), Vector2f::new(1.0, 0.0), 1.0, test_params(),
+            init,
+            1.0,
+            1.0,
+            Vector2f::new(0.0, 0.0),
+            Vector2f::new(1.0, 0.0),
+            1.0,
+            test_params(),
         );
         assert_eq!(res.err(), Some(ControlsError::InvalidInput));
     }
@@ -798,15 +851,23 @@ mod tests {
         let start = Vector2f::new(0.0, 0.0);
         let init = Vector6f::new(-0.5, 1.0, 0.3, 0.2, 0.0, 0.0);
         let line_vel = 1.5;
-        let by_line = LinearTrajectory::from_line(init, 0.0, start, dir, line_vel, test_params()).unwrap();
-        let by_point = LinearTrajectory::from_point(init, 3.0, -2.0, start, dir, line_vel, test_params()).unwrap();
+        let by_line =
+            LinearTrajectory::from_line(init, 0.0, start, dir, line_vel, test_params()).unwrap();
+        let by_point =
+            LinearTrajectory::from_point(init, 3.0, -2.0, start, dir, line_vel, test_params())
+                .unwrap();
         for k in 0..40 {
             let t = 0.1 * k as f32;
             let a = by_line.state_at(t).unwrap();
             let b = by_point.state_at(t).unwrap();
             // x, y, vx, vy match (indices 0,1,3,4); heading (2,5) is allowed to differ.
             for &i in &[0usize, 1, 3, 4] {
-                assert!((a[i] - b[i]).abs() < 1e-4, "idx {i} t {t}: {} vs {}", a[i], b[i]);
+                assert!(
+                    (a[i] - b[i]).abs() < 1e-4,
+                    "idx {i} t {t}: {} vs {}",
+                    a[i],
+                    b[i]
+                );
             }
         }
     }
@@ -819,9 +880,9 @@ mod tests {
         let start = Vector2f::new(0.0, 0.0);
         let point = Vector2f::new(2.0, 2.0);
         let init = Vector6f::new(0.0, 1.0, -2.0, 0.0, 0.0, 0.0);
-        let traj = LinearTrajectory::from_point(
-            init, point.x, point.y, start, dir, 1.0, test_params(),
-        ).unwrap();
+        let traj =
+            LinearTrajectory::from_point(init, point.x, point.y, start, dir, 1.0, test_params())
+                .unwrap();
 
         // Acquisition completes within the horizon.
         let acq = traj.heading_settle_time();
@@ -832,7 +893,12 @@ mod tests {
             let t = acq + 0.1 * k as f32;
             let st = traj.state_at(t).unwrap();
             let los = los_angle(st, point);
-            assert!(wrap_angle(st[2] - los).abs() < 2e-2, "t {t}: theta {} los {}", st[2], los);
+            assert!(
+                wrap_angle(st[2] - los).abs() < 2e-2,
+                "t {t}: theta {} los {}",
+                st[2],
+                los
+            );
         }
     }
 
@@ -845,13 +911,16 @@ mod tests {
         let init = Vector6f::new(0.0, 1.0, 3.0, 0.0, 0.0, 0.0); // facing way off
         let mut params = test_params();
         params.max_vel_angular = 2.0;
-        let traj = LinearTrajectory::from_point(
-            init, point.x, point.y, start, dir, 1.0, params,
-        ).unwrap();
+        let traj =
+            LinearTrajectory::from_point(init, point.x, point.y, start, dir, 1.0, params).unwrap();
         for k in 0..60 {
             let t = 0.05 * k as f32;
             let st = traj.state_at(t).unwrap();
-            assert!(st[5].abs() <= params.max_vel_angular + 1e-2, "t {t}: thetad {}", st[5]);
+            assert!(
+                st[5].abs() <= params.max_vel_angular + 1e-2,
+                "t {t}: thetad {}",
+                st[5]
+            );
         }
     }
 
@@ -864,14 +933,19 @@ mod tests {
         let point = Vector2f::new(0.0, 3.0);
         let init_theta = libm::atan2f(point.y - 1.0, point.x - 0.0);
         let init = Vector6f::new(0.0, 1.0, init_theta, 0.0, 0.0, 0.0);
-        let traj = LinearTrajectory::from_point(
-            init, point.x, point.y, start, dir, 1.0, test_params(),
-        ).unwrap();
+        let traj =
+            LinearTrajectory::from_point(init, point.x, point.y, start, dir, 1.0, test_params())
+                .unwrap();
         for k in 0..15 {
             let t = 0.1 * k as f32;
             let st = traj.state_at(t).unwrap();
             let los = los_angle(st, point);
-            assert!(wrap_angle(st[2] - los).abs() < 3e-2, "t {t}: theta {} los {}", st[2], los);
+            assert!(
+                wrap_angle(st[2] - los).abs() < 3e-2,
+                "t {t}: theta {} los {}",
+                st[2],
+                los
+            );
         }
     }
 
@@ -880,14 +954,18 @@ mod tests {
         let dir = Vector2f::new(1.0, 0.0);
         let start = Vector2f::new(0.0, 0.0);
         let init = Vector6f::new(0.0, 1.0, 0.0, 0.0, 0.0, 0.0);
-        let mut traj = LinearTrajectory::from_point(
-            init, 2.0, 2.0, start, dir, 1.5, test_params(),
-        ).unwrap();
+        let mut traj =
+            LinearTrajectory::from_point(init, 2.0, 2.0, start, dir, 1.5, test_params()).unwrap();
         let predicted = traj.state_at(DEFAULT_CONTROL_DT_US as f32 * 1e-6).unwrap();
         traj.tick(DEFAULT_CONTROL_DT_US as f32 * 1e-6);
         let (sampled, _) = traj.sample();
         for i in 0..6 {
-            assert!((sampled[i] - predicted[i]).abs() < 1e-4, "idx {i}: {} vs {}", sampled[i], predicted[i]);
+            assert!(
+                (sampled[i] - predicted[i]).abs() < 1e-4,
+                "idx {i}: {} vs {}",
+                sampled[i],
+                predicted[i]
+            );
         }
     }
 
@@ -899,8 +977,15 @@ mod tests {
         let init = Vector6f::new(0.0, 1.0, 0.0, 0.0, 0.0, 0.0);
         let line_vel = 1.0;
         let traj = LinearTrajectory::from_point(
-            init, point.x, point.y, start, dir, line_vel, test_params(),
-        ).unwrap();
+            init,
+            point.x,
+            point.y,
+            start,
+            dir,
+            line_vel,
+            test_params(),
+        )
+        .unwrap();
         let end = traj.end_time();
         let st = traj.state_at(end + 1.0).unwrap();
         // On the line and at target colinear speed.

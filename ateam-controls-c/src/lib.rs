@@ -1,9 +1,19 @@
-use ateam_controls::ctypes::*;
-use ateam_controls::trajectory::*;
+//! C bindings for ateam-controls (see include/ateam_controls/ateam_controls.h).
+//!
+//! # Safety
+//!
+//! Every pointer argument of the `unsafe` functions must be non-null, properly aligned
+//! and valid for the pointed-to type for the duration of the call (output pointers must
+//! be writable). Opaque objects must come from the matching `*_new` function and be
+//! freed at most once with the matching `*_free` function.
+#![allow(clippy::missing_safety_doc)]
+
 use ateam_controls::bangbang_trajectory::*;
-use ateam_controls::pivot_trajectory::*;
+use ateam_controls::ctypes::*;
 use ateam_controls::linear_trajectory::*;
+use ateam_controls::pivot_trajectory::*;
 use ateam_controls::robot_model::*;
+use ateam_controls::trajectory::*;
 
 // ============================================================================
 // Default parameter constructors
@@ -30,7 +40,9 @@ pub unsafe extern "C" fn ateam_controls_robot_model_new(
 ) -> i32 {
     match RobotModel::new(phys_params) {
         Ok(model) => {
-            unsafe { *out = Box::into_raw(Box::new(model)); }
+            unsafe {
+                *out = Box::into_raw(Box::new(model));
+            }
             0
         }
         Err(e) => e as i32,
@@ -40,7 +52,9 @@ pub unsafe extern "C" fn ateam_controls_robot_model_new(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ateam_controls_robot_model_free(model: *mut RobotModel) {
     if !model.is_null() {
-        unsafe { drop(Box::from_raw(model)); }
+        unsafe {
+            drop(Box::from_raw(model));
+        }
     }
 }
 
@@ -170,7 +184,9 @@ pub unsafe extern "C" fn ateam_controls_traj_from_target_pos(
 ) -> i32 {
     match BangBangTraj3D::from_target_pos(init_state.into(), target_pos.into(), params) {
         Ok(traj) => {
-            unsafe { *out = traj; }
+            unsafe {
+                *out = traj;
+            }
             0
         }
         Err(e) => e as i32,
@@ -186,7 +202,9 @@ pub unsafe extern "C" fn ateam_controls_traj_from_target_vel(
 ) -> i32 {
     match BangBangTraj3D::from_target_vel(init_state.into(), target_vel.into(), params) {
         Ok(traj) => {
-            unsafe { *out = traj; }
+            unsafe {
+                *out = traj;
+            }
             0
         }
         Err(e) => e as i32,
@@ -195,12 +213,16 @@ pub unsafe extern "C" fn ateam_controls_traj_from_target_vel(
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ateam_controls_traj_1d_time_shift(traj: *mut BangBangTraj1D, dt: f32) {
-    unsafe { (*traj).time_shift(dt); }
+    unsafe {
+        (*traj).time_shift(dt);
+    }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ateam_controls_traj_3d_time_shift(traj: *mut BangBangTraj3D, dt: f32) {
-    unsafe { (*traj).time_shift(dt); }
+    unsafe {
+        (*traj).time_shift(dt);
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -216,7 +238,9 @@ pub unsafe extern "C" fn ateam_controls_traj_state_at(
 ) -> i32 {
     match traj.state_at(t) {
         Ok(state) => {
-            unsafe { *out = state.into(); }
+            unsafe {
+                *out = state.into();
+            }
             0
         }
         Err(e) => e as i32,
@@ -231,7 +255,9 @@ pub unsafe extern "C" fn ateam_controls_traj_accel_at(
 ) -> i32 {
     match traj.accel_at(t) {
         Ok(accel) => {
-            unsafe { *out = accel.into(); }
+            unsafe {
+                *out = accel.into();
+            }
             0
         }
         Err(e) => e as i32,
@@ -240,7 +266,9 @@ pub unsafe extern "C" fn ateam_controls_traj_accel_at(
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ateam_controls_traj_tick(traj: *mut BangBangTraj3D, dt: f32) {
-    unsafe { (*traj).tick(dt); }
+    unsafe {
+        (*traj).tick(dt);
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -274,7 +302,9 @@ pub unsafe extern "C" fn ateam_controls_pivot_traj_from_target_heading(
 ) -> i32 {
     match PivotTrajectory::from_target_heading(init_state.into(), target_heading, params) {
         Ok(traj) => {
-            unsafe { *out = traj; }
+            unsafe {
+                *out = traj;
+            }
             0
         }
         Err(e) => e as i32,
@@ -291,7 +321,9 @@ pub unsafe extern "C" fn ateam_controls_pivot_traj_from_target_point(
 ) -> i32 {
     match PivotTrajectory::from_target_point(init_state.into(), target_x, target_y, params) {
         Ok(traj) => {
-            unsafe { *out = traj; }
+            unsafe {
+                *out = traj;
+            }
             0
         }
         Err(e) => e as i32,
@@ -300,7 +332,9 @@ pub unsafe extern "C" fn ateam_controls_pivot_traj_from_target_point(
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ateam_controls_pivot_traj_time_shift(traj: *mut PivotTrajectory, dt: f32) {
-    unsafe { (*traj).time_shift(dt); }
+    unsafe {
+        (*traj).time_shift(dt);
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -316,7 +350,9 @@ pub unsafe extern "C" fn ateam_controls_pivot_traj_state_at(
 ) -> i32 {
     match traj.state_at(t) {
         Ok(state) => {
-            unsafe { *out = state.into(); }
+            unsafe {
+                *out = state.into();
+            }
             0
         }
         Err(e) => e as i32,
@@ -331,7 +367,9 @@ pub unsafe extern "C" fn ateam_controls_pivot_traj_accel_at(
 ) -> i32 {
     match traj.accel_at(t) {
         Ok(accel) => {
-            unsafe { *out = accel.into(); }
+            unsafe {
+                *out = accel.into();
+            }
             0
         }
         Err(e) => e as i32,
@@ -340,7 +378,9 @@ pub unsafe extern "C" fn ateam_controls_pivot_traj_accel_at(
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ateam_controls_pivot_traj_tick(traj: *mut PivotTrajectory, dt: f32) {
-    unsafe { (*traj).tick(dt); }
+    unsafe {
+        (*traj).tick(dt);
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -384,7 +424,9 @@ pub unsafe extern "C" fn ateam_controls_linear_traj_from_line(
         params,
     ) {
         Ok(traj) => {
-            unsafe { *out = traj; }
+            unsafe {
+                *out = traj;
+            }
             0
         }
         Err(e) => e as i32,
@@ -412,7 +454,9 @@ pub unsafe extern "C" fn ateam_controls_linear_traj_from_point(
         params,
     ) {
         Ok(traj) => {
-            unsafe { *out = traj; }
+            unsafe {
+                *out = traj;
+            }
             0
         }
         Err(e) => e as i32,
@@ -420,8 +464,13 @@ pub unsafe extern "C" fn ateam_controls_linear_traj_from_point(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ateam_controls_linear_traj_time_shift(traj: *mut LinearTrajectory, dt: f32) {
-    unsafe { (*traj).time_shift(dt); }
+pub unsafe extern "C" fn ateam_controls_linear_traj_time_shift(
+    traj: *mut LinearTrajectory,
+    dt: f32,
+) {
+    unsafe {
+        (*traj).time_shift(dt);
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -437,7 +486,9 @@ pub unsafe extern "C" fn ateam_controls_linear_traj_state_at(
 ) -> i32 {
     match traj.state_at(t) {
         Ok(state) => {
-            unsafe { *out = state.into(); }
+            unsafe {
+                *out = state.into();
+            }
             0
         }
         Err(e) => e as i32,
@@ -452,7 +503,9 @@ pub unsafe extern "C" fn ateam_controls_linear_traj_accel_at(
 ) -> i32 {
     match traj.accel_at(t) {
         Ok(accel) => {
-            unsafe { *out = accel.into(); }
+            unsafe {
+                *out = accel.into();
+            }
             0
         }
         Err(e) => e as i32,
@@ -461,7 +514,9 @@ pub unsafe extern "C" fn ateam_controls_linear_traj_accel_at(
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ateam_controls_linear_traj_tick(traj: *mut LinearTrajectory, dt: f32) {
-    unsafe { (*traj).tick(dt); }
+    unsafe {
+        (*traj).tick(dt);
+    }
 }
 
 #[unsafe(no_mangle)]
