@@ -907,8 +907,8 @@ impl<const L: usize> Default for VisionFilter<L> {
 
 #[derive(Clone, Copy)]
 pub struct OdometerParams {
-    dt_us: u32,                      // Odometer tick period in microseconds
-    encoder_standstill_w_radps: f32, // Angular robot velocity measured at encoders to treat robot at standstill
+    pub dt_us: u32,                      // Odometer tick period in microseconds
+    pub encoder_standstill_w_radps: f32, // Angular robot velocity measured at encoders to treat robot at standstill
 }
 
 impl Default for OdometerParams {
