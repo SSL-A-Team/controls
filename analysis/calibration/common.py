@@ -69,7 +69,7 @@ def record_during(args, cmds, duration):
     return load(args.out)
 
 
-def record_moves(args, cmds, retries=2):
+def record_moves(args, cmds, retries=2, record_imu=False):
     """Run move() commands one after another in this process, on one ROS node, while
     recording its ExtendedTelemetry (telem_record rows). One node means one discovery
     wait per recording, and the recording ends with the last move.
@@ -78,7 +78,8 @@ def record_moves(args, cmds, retries=2):
     any other trip or a refused move stops the recording. Ctrl-C stops the robot and
     returns what was recorded. Returns (rows, columns, log): log has one entry per
     attempt with the move, t_start/t_end (t_host clock), code (0 done, 1 refused,
-    2 tripped) and reason."""
+    2 tripped) and reason. record_imu adds the raw IMU accelerometer columns
+    (small_move_test.IMU_COLUMNS) after the telem_record ones."""
     sys.path.insert(0, str(ROS_SCRIPTS))
     import rclpy
     from rclpy.executors import SingleThreadedExecutor
@@ -88,7 +89,7 @@ def record_moves(args, cmds, retries=2):
 
     parse = smt.make_parser().parse_args
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO)  # Ctrl-C raises here, so the finally still stops the robot
-    node = smt.SmallMoveTest(parse(list(map(str, cmds[0][2:]))), record=True)
+    node = smt.SmallMoveTest(parse(list(map(str, cmds[0][2:]))), record=True, record_imu=record_imu)
     executor = SingleThreadedExecutor()
     executor.add_node(node)
     spin = threading.Thread(target=executor.spin, daemon=True)
@@ -129,7 +130,7 @@ def record_moves(args, cmds, retries=2):
         spin.join(timeout=1.0)
         node.destroy_node()
         rclpy.shutdown()
-    return np.array(node.rows, dtype=float), list(COLUMNS), log
+    return np.array(node.rows, dtype=float), list(COLUMNS) + (smt.IMU_COLUMNS if record_imu else []), log
 
 
 def moves_done(log, n_moves):
@@ -154,9 +155,23 @@ def read_meta(path):
     return meta, log
 
 
+class Columns:
+    """Column getter of a loaded recording: g("x") is that column, "imu_ax" in g says
+    whether the recording has it (older recordings lack later-added columns)."""
+
+    def __init__(self, a, cols):
+        self._a, self.names = a, cols
+
+    def __call__(self, k):
+        return self._a[:, self.names.index(k)]
+
+    def __contains__(self, k):
+        return k in self.names
+
+
 def load(path):
     """Load a telem_record npz sorted by robot time, duplicates removed.
-    Returns (t_robot, getter) where getter(name) returns that column."""
+    Returns (t_robot, getter) where getter(name) returns that column (see Columns)."""
     d = np.load(path, allow_pickle=True)
     cols = list(d["columns"])
     a = np.array(d["data"], float)
@@ -167,7 +182,7 @@ def load(path):
     a, t = a[o], t[o]
     t, i = np.unique(t, return_index=True)
     a = a[i]
-    return t, (lambda k: a[:, cols.index(k)])
+    return t, Columns(a, cols)
 
 
 # Radio parameter ids and layouts (software-communication robot_parameters.h ParameterName)

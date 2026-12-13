@@ -168,9 +168,35 @@ python3 analysis/calibration/efficiency_friction_plots.py analysis/data/efffric_
     --robots 1 4 --amax 0.5 1.0 --out-dir /tmp/effric_plots
 ```
 
-Reference values (13 Dec 2026, foam test patch, iv, amax 1.0): efficiency 0.99 / 0.77 / 0.88
-and Coulomb 4.13 / 4.69 / 3.94 N for robots 1 / 3 / 4; on hard carpet (8 Dec, all
-accelerations) 1.00 / 0.91 / 1.03 and 2.61 / 4.15 / 3.25 N. Friction on foam is the
+How the fit works, on one recording: `efficiency_friction_explain.py` (`--recording`,
+`--move N`, `--direction`; same selection flags for `window_sweep`; `--windows` for the
+filter plots):
+
+| Plot | Shows |
+|---|---|
+| `anatomy` | one move: position (KF + vision fixes), velocity (KF, planned, encoders), acceleration (filtered, planned, raw, IMU if recorded), force (motor, measured and predicted m·a); fitted samples, vision gaps and trips shaded |
+| `filter_overlay` | acceleration for several Savitzky-Golay windows vs the raw double difference |
+| `filter_response` | filter gain vs an ideal second derivative, and the spectrum of the planned motion |
+| `lag` | delay of measured acceleration, motor force (and IMU) behind the planned acceleration |
+| `force_balance` | m·a vs motor force along travel, accelerating vs braking, ols and iv lines |
+| `iv_stages` | the first-stage and reduced-form regressions whose slope ratio is the iv efficiency |
+| `residuals` | unexplained force over time and by time since the last vision fix |
+| `window_sweep` | efficiency and Coulomb vs filter window over several recordings |
+
+Acceleration is the Savitzky-Golay (cubic, 15 samples) second derivative of the vision
+position. The same filter is applied to the motor force and the planned acceleration
+(integrated, then differentiated by the same filter), so both sides of the fit see the same
+bandwidth. Before 13 Dec only the acceleration was filtered, which pulled efficiency down
+3–7 % at window 15 and up to 25 % at window 61. With matched filtering, windows 7 to 25 give
+the same fit within about 1 %; 41 and 61 still read a few percent low.
+
+`efficiency_friction.py --record-imu` also records the raw IMU accelerometer (`imu_ax`,
+`imu_ay`, robot frame, bias not removed), appended after the usual columns; the explain
+plots draw it when present. Recordings without it load unchanged (`"imu_ax" in g`).
+
+Reference values (13 Dec 2026, foam test patch, iv, amax 1.0, matched filter): efficiency
+1.02 / 0.82 / 0.91 and Coulomb 4.08 / 4.88 / 3.96 N for robots 1 / 3 / 4; on hard carpet
+(8 Dec, all accelerations) 1.00 / 0.95 / 1.04 and 2.36 / 4.12 / 3.02 N. Friction on foam is the
 surface (about the same forward on every robot); wheel wear shows as lower efficiency and
 more slip.
 

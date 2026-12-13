@@ -87,10 +87,25 @@ def tripped_windows(log):
     return [(e["t_start"], e["t_end"] + TRIP_EXCLUDE_AFTER) for e in log if e["code"] != 0]
 
 
-def design(t, g, mass, exclude=()):
+def accel_filter(x, window, integrals):
+    """Apply exactly the low-pass that the Savitzky-Golay second derivative of position puts
+    on acceleration: integrate `integrals` times (2 for an acceleration-like signal, 1 for a
+    velocity), then take the same second derivative. The cubic fit cancels the integration
+    constants, so this is that filter's response divided by the ideal (2 pi f)^2."""
+    y = np.asarray(x, float)
+    for _ in range(integrals):
+        y = np.cumsum(y, axis=0) * 0.01
+    return savgol_filter(y, window, 3, deriv=2, delta=0.01, axis=0)
+
+
+def design(t, g, mass, exclude=(), window=15, matched=True):
     """Per-sample fit inputs of one recording, on a uniform 100 Hz grid, keeping samples
     moving faster than 0.1 m/s and turning slower than 1 rad/s and outside the exclude
-    windows (t_host clock: the tripped attempts of the recording's move log). Forces in N (local x, y):
+    windows (t_host clock: the tripped attempts of the recording's move log). Velocity and
+    acceleration: Savitzky-Golay cubic over `window` samples (odd, 10 ms each). matched (default):
+    the motor force and the planned acceleration get the same low-pass as the measured
+    acceleration (accel_filter), so all three are compared over the same time scale; False is
+    the original fit, where only the acceleration was smoothed. Forces in N (local x, y):
     F motor force from the current setpoints, ma measured m * a, ma_plan planned m * a;
     u unit travel direction, speed (m/s), k roller direction factor. slip: (direction, encoder distance /
     KF distance) per move."""
@@ -100,11 +115,14 @@ def design(t, g, mass, exclude=()):
     c, s = np.cos(th), np.sin(th)
     rot = lambda q: np.c_[c * q[:, 0] + s * q[:, 1], -s * q[:, 0] + c * q[:, 1]]  # field -> local
     X = np.c_[f("x"), f("y")]
-    v = rot(savgol_filter(X, 15, 3, deriv=1, delta=0.01, axis=0))
-    a = rot(savgol_filter(X, 15, 3, deriv=2, delta=0.01, axis=0))
-    a_plan = rot(np.gradient(np.c_[f("traj_vel_x"), f("traj_vel_y")], 0.01, axis=0))
+    v = rot(savgol_filter(X, window, 3, deriv=1, delta=0.01, axis=0))
+    a = rot(savgol_filter(X, window, 3, deriv=2, delta=0.01, axis=0))
+    vp = np.c_[f("traj_vel_x"), f("traj_vel_y")]
+    a_plan = rot(accel_filter(vp, window, 1) if matched else np.gradient(vp, 0.01, axis=0))
     I = np.stack([np.interp(T, t, col) for col in wheels(g, "i_sp").T], 1)
     F = ((KT / R) * I @ M.T)[:, :2]
+    if matched:
+        F = accel_filter(F, window, 2)
     v_enc = np.stack([np.interp(T, t, col) for col in (wheels(g, "enc") @ ENC_TO_LOCAL).T], 1)[:, :2]
     speed = np.hypot(v[:, 0], v[:, 1])
     keep = np.ones(len(T), dtype=bool)
@@ -347,7 +365,7 @@ def record_run(args, trial, amax, path, date):
     """One recording of the move set, saved to path. Returns "ok" (all moves finished),
     "dropout" (lost vision or telemetry: worth re-running) or "tripped" (a safety trip)."""
     cmds = [move(args, dx, dy, 0, amax=amax) for dx, dy in MOVES]
-    rows, columns, log = record_moves(args, cmds, retries=args.retries)
+    rows, columns, log = record_moves(args, cmds, retries=args.retries, record_imu=args.record_imu)
     done = moves_done(log, len(MOVES))
     if any(e["code"] == 1 for e in log):
         raise SystemExit(f"move refused ({log[-1]['reason']}): check --home, --area and the robot position")
@@ -360,7 +378,7 @@ def record_run(args, trial, amax, path, date):
         compiled = None
     meta = dict(robot=args.robot, trial=trial, amax=amax, date=date, home=args.home, heading_ref=args.heading_ref,
                 area=os.environ.get("TDP_AREA", ""), suffix=args.suffix, n_moves=len(MOVES),
-                complete=done == len(MOVES), compiled_friction=compiled, mass=args.mass,
+                complete=done == len(MOVES), compiled_friction=compiled, mass=args.mass, imu=args.record_imu,
                 recorded=time.strftime("%Y-%m-%dT%H:%M:%S"))
     path.parent.mkdir(parents=True, exist_ok=True)
     save_recording(path, rows, columns, log, meta)
@@ -433,6 +451,9 @@ def main():
     rec.add_argument("--suffix", type=str, default="", help="file name suffix, e.g. _testpatch")
     rec.add_argument("--area", type=str, default=None,
                     help="'cx,cy,length,width[,yaw_deg]' field area the moves must stay in (sets TDP_AREA)")
+    rec.add_argument("--record-imu", action="store_true",
+                     help="also record the raw IMU accelerometer (imu_ax, imu_ay; robot frame, bias not "
+                          "removed) for efficiency_friction_explain.py")
     rec.add_argument("--retries", type=int, default=2, help="re-runs of a move that trips on stale vision")
     rec.add_argument("--record-only", action="store_true", help="record without fitting (fit later with --fit-files)")
     rec.add_argument("--resume", action="store_true", help="skip recordings in --out-dir that are already complete")

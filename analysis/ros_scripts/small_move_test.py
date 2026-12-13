@@ -32,6 +32,9 @@ from ateam_radio_msgs.msg import ExtendedTelemetry
 from telem_record import telem_row
 
 MOTORS = ("front_left_motor", "back_left_motor", "back_right_motor", "front_right_motor")
+# raw IMU accelerometer (m/s^2, robot frame, before the estimator's bias correction), appended
+# after the telem_record columns when recording with record_imu
+IMU_COLUMNS = ["imu_ax", "imu_ay"]
 
 
 class SafetyLimits:
@@ -75,11 +78,13 @@ class SafetyLimits:
 
 
 class SmallMoveTest(Node):
-    def __init__(self, args, record=False):
+    def __init__(self, args, record=False, record_imu=False):
         super().__init__("small_move_test")
         self.args = args
-        # record=True: also keep every ExtendedTelemetry message as a telem_record row
+        # record=True: also keep every ExtendedTelemetry message as a telem_record row;
+        # record_imu=True appends the raw IMU accelerometer x, y (IMU_COLUMNS) to each row
         self.record = record
+        self.record_imu = record_imu
         self.rows = []
         self.lim = SafetyLimits()
         self.cmd_pub = self.create_publisher(
@@ -127,7 +132,11 @@ class SmallMoveTest(Node):
     def on_telem(self, msg):
         now = time.monotonic()
         if self.record:
-            self.rows.append(telem_row(msg))
+            row = telem_row(msg)
+            if self.record_imu:
+                acc = list(getattr(msg.body_control_telemetry, "imu_accel_xy", []))[:2]
+                row += acc + [float("nan")] * (2 - len(acc))
+            self.rows.append(row)
         self.last_telem = now
         b = msg.body_control_telemetry
         if b.vision_update:
