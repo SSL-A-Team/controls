@@ -3,9 +3,11 @@ the ros_scripts motion tests, load recordings, robot geometry."""
 
 from __future__ import annotations
 
+import json
 import math
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -22,14 +24,14 @@ M = np.array([[-math.cos(ALPHA), -math.cos(BETA), math.cos(BETA), math.cos(ALPHA
               [L, L, L, L]])
 
 
-def add_common_args(ap):
-    ap.add_argument("-r", "--robot", type=int, default=2)
-    ap.add_argument("--home", type=str, required=True,
+def add_common_args(ap, pose_required=True, amax_nargs=None):
+    ap.add_argument("-r", "--robot", type=int, default=2, help="robot id")
+    ap.add_argument("--home", type=str, required=pose_required,
                     help="absolute home position 'x,y,theta' (inside the tether box)")
-    ap.add_argument("--heading-ref", type=float, required=True,
+    ap.add_argument("--heading-ref", type=float, required=pose_required,
                     help="absolute heading (rad) the tests' +/-95 deg limit is measured from")
     ap.add_argument("--out", type=str, default="/tmp/calib.npz", help="telemetry recording path")
-    ap.add_argument("--amax", type=float, default=3.0,
+    ap.add_argument("--amax", type=float, nargs=amax_nargs, default=[3.0] if amax_nargs else 3.0,
                     help="linear accel limit of the test moves (m/s^2); lower it if the wheels slip on the floor")
 
 
@@ -54,17 +56,122 @@ def record_during(args, cmds, duration):
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(2.0)
     for cmd in cmds:
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=120, cwd=CONTROLS_ROOT)
-        trip = [l for l in (res.stdout + res.stderr).splitlines() if "TRIP" in l or "too large" in l]
-        if trip:
-            print("  test stopped:", trip[-1].strip())
+        for attempt in range(3):  # retry: a fresh ROS process sometimes never discovers telemetry; brief vision dropouts
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=120, cwd=CONTROLS_ROOT)
+            out = (res.stdout + res.stderr).splitlines()
+            trip = [l for l in out if "TRIP" in l or "too large" in l or "aborting" in l]
+            if trip:
+                print("  test stopped:", trip[-1].strip())
+            if not any("no telemetry/vision" in l or "vision stale" in l for l in out):
+                break
+            print(f"  retrying move (attempt {attempt + 2}/3)")
     rec.wait(timeout=duration + 30)
     return load(args.out)
 
 
+def record_moves(args, cmds, retries=2, record_imu=False):
+    """Run move() commands one after another in this process, on one ROS node, while
+    recording its ExtendedTelemetry (telem_record rows). One node means one discovery
+    wait per recording, and the recording ends with the last move.
+
+    A move that trips on vision staleness is re-run (from home) up to `retries` times;
+    any other trip or a refused move stops the recording. Ctrl-C stops the robot and
+    returns what was recorded. Returns (rows, columns, log): log has one entry per
+    attempt with the move, t_start/t_end (t_host clock), code (0 done, 1 refused,
+    2 tripped) and reason. record_imu adds the raw IMU accelerometer columns
+    (small_move_test.IMU_COLUMNS) after the telem_record ones."""
+    sys.path.insert(0, str(ROS_SCRIPTS))
+    import rclpy
+    from rclpy.executors import SingleThreadedExecutor
+    from rclpy.signals import SignalHandlerOptions
+    import small_move_test as smt
+    from telem_record import COLUMNS
+
+    parse = smt.make_parser().parse_args
+    rclpy.init(signal_handler_options=SignalHandlerOptions.NO)  # Ctrl-C raises here, so the finally still stops the robot
+    node = smt.SmallMoveTest(parse(list(map(str, cmds[0][2:]))), record=True, record_imu=record_imu)
+    executor = SingleThreadedExecutor()
+    executor.add_node(node)
+    spin = threading.Thread(target=executor.spin, daemon=True)
+    spin.start()
+    log = []
+    try:
+        if not smt.wait_for_telemetry(node):
+            print(f"  no telemetry with vision from robot {args.robot} in 10 s (bridge running? robot on and seen?)")
+        else:
+            for cmd in cmds:
+                margs = parse(list(map(str, cmd[2:])))
+                for attempt in range(retries + 1):
+                    t0 = time.monotonic()
+                    code, reason = smt.run_move(node, margs)
+                    log.append(dict(dx=margs.dx, dy=margs.dy, dtheta_deg=margs.dtheta_deg, amax=margs.amax,
+                                    attempt=attempt + 1, t_start=t0, t_end=time.monotonic(),
+                                    code=code, reason=reason or ""))
+                    if code == 0 or reason != "vision stale" or attempt == retries:
+                        break
+                    print(f"  move ({margs.dx:g}, {margs.dy:g}): vision stale, retrying ({attempt + 2}/{retries + 1}) "
+                          "once vision is steady")
+                    if not smt.wait_for_fresh_vision(node):
+                        print("  no steady vision for 10 s; not retrying")
+                        break
+                if code != 0:
+                    print(f"  move ({margs.dx:g}, {margs.dy:g}) stopped: {reason}")
+                    if reason != "vision stale":
+                        break
+            smt.spin_for(node, 0.5)
+    except KeyboardInterrupt:
+        print("  interrupted: robot off, saving what was recorded")
+    finally:
+        node.target = None
+        for _ in range(20):
+            node.send_off()
+            time.sleep(0.01)
+        executor.shutdown()
+        spin.join(timeout=1.0)
+        node.destroy_node()
+        rclpy.shutdown()
+    return np.array(node.rows, dtype=float), list(COLUMNS) + (smt.IMU_COLUMNS if record_imu else []), log
+
+
+def moves_done(log, n_moves):
+    """Number of distinct moves in a record_moves log whose last attempt finished."""
+    last = {}
+    for e in log:
+        last[(e["dx"], e["dy"], e["dtheta_deg"])] = e["code"]
+    return min(n_moves, sum(1 for c in last.values() if c == 0))
+
+
+def save_recording(path, rows, columns, log=None, meta=None):
+    """telem_record npz (data, columns) plus the record_moves log and run metadata as JSON."""
+    np.savez(path, data=np.asarray(rows, dtype=float), columns=np.array(columns),
+             moves=np.array(json.dumps(log or [])), meta=np.array(json.dumps(meta or {})))
+
+
+def read_meta(path):
+    """(meta, moves log) of a recording; ({}, []) for older files without them."""
+    d = np.load(path, allow_pickle=False)
+    meta = json.loads(str(d["meta"])) if "meta" in d.files else {}
+    log = json.loads(str(d["moves"])) if "moves" in d.files else []
+    return meta, log
+
+
+class Columns:
+    """Column getter of a loaded recording: g("x") is that column, "imu_ax" in g says
+    whether the recording has it (older recordings lack later-added columns)."""
+
+    def __init__(self, a, cols):
+        self._a, self.names = a, cols
+
+    def __call__(self, k):
+        return self._a[:, self.names.index(k)]
+
+    def __contains__(self, k):
+        return k in self.names
+
+
 def load(path):
     """Load a telem_record npz sorted by robot time, duplicates removed.
-    Returns (t_robot, getter) where getter(name) returns that column."""
+    Returns (t_robot, getter) where getter(name) returns that column (see Columns)."""
     d = np.load(path, allow_pickle=True)
     cols = list(d["columns"])
     a = np.array(d["data"], float)
@@ -75,7 +182,7 @@ def load(path):
     a, t = a[o], t[o]
     t, i = np.unique(t, return_index=True)
     a = a[i]
-    return t, (lambda k: a[:, cols.index(k)])
+    return t, Columns(a, cols)
 
 
 # Radio parameter ids and layouts (software-communication robot_parameters.h ParameterName)
