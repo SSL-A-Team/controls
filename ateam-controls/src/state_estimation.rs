@@ -1111,6 +1111,11 @@ impl<const L: usize, const K: usize> StateEstimator<L, K> {
         self.imu_input
     }
 
+    /// Learned accelerometer [x, y] bias removed from the EKF input on the last tick.
+    pub fn get_accel_bias(&self) -> SVector<f32, 2> {
+        self.accel_bias
+    }
+
     pub fn init(&mut self, init_pos: SVector<f32, 3>, init_vel: SVector<f32, 3>) {
         self.ekf.init(init_pos, init_vel);
         self.vision_filter.reset();
