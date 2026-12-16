@@ -35,6 +35,7 @@ MOTORS = ("front_left_motor", "back_left_motor", "back_right_motor", "front_righ
 # raw IMU accelerometer (m/s^2, robot frame, before the estimator's bias correction), appended
 # after the telem_record columns when recording with record_imu
 IMU_COLUMNS = ["imu_ax", "imu_ay"]
+WHEEL_RUNAWAY_RADPS = 300.0  # untethered wheel speed trip (motor free speed ~500 rad/s)
 
 
 class SafetyLimits:
@@ -42,7 +43,10 @@ class SafetyLimits:
 
     Untethered: set TDP_AREA="cx,cy,length,width[,yaw_deg]" (field coordinates, m) and
     the absolute box becomes that rectangle, for this script and every subclass and
-    subprocess. TDP_MAX_SPEED (m/s) raises the speed trip. Unset, behaviour is unchanged."""
+    subprocess. Untethered there is no heading limit (no cable to wind up), and a trip
+    commands the active brake for brake_s before turning the motors off, so a fast robot
+    does not coast off a small area. TDP_MAX_SPEED (m/s) raises the speed trip. Unset,
+    behaviour is unchanged."""
     xy_abs = 0.25
     heading_abs = math.radians(95.0)
     field_x = (-0.25, 0.25)  # m, absolute tether box
@@ -53,6 +57,7 @@ class SafetyLimits:
     wheel_speed = 60.0     # rad/s, encoder
     telem_stale_s = 0.8    # robot radio TX stalls ~0.5 s every 1-2 min; firmware stops itself at 0.5 s without commands
     vision_stale_s = 0.8   # from telemetry vision_update, so it sees the same radio stalls; firmware holds at 0.5 s
+    brake_s = 1.5          # untethered: active brake after a trip before BCM_OFF
 
     def __init__(self):
         self.area = None
@@ -63,8 +68,16 @@ class SafetyLimits:
                 raise SystemExit(f"TDP_AREA must be 'cx,cy,length,width[,yaw_deg]', got {area!r}")
             self.area = (v[0], v[1], v[2] / 2.0, v[3] / 2.0, math.radians(v[4]) if len(v) == 5 else 0.0)
             self.xy_abs = 2.0 * max(v[2], v[3])  # the area itself is the limit
+            self.heading_abs = math.inf
         if os.environ.get("TDP_MAX_SPEED"):
             self.speed = float(os.environ["TDP_MAX_SPEED"])
+        if os.environ.get("TDP_MAX_GYRO"):  # rad/s, rotation tests
+            self.ang_speed = float(os.environ["TDP_MAX_GYRO"])
+        if self.area is not None:
+            # Untethered the body speed trip guards the robot; a wheel spinning faster than
+            # the body (slip, the encoder model's slip pre-compensation: ~2x kinematic when
+            # the FF current clamps) is data, so only catch a runaway wheel.
+            self.wheel_speed = WHEEL_RUNAWAY_RADPS
 
     def inside(self, p, margin=0.0):
         """Is field point p (x, y, ...) inside the absolute box (or TDP_AREA) by margin?"""
@@ -92,14 +105,19 @@ class SmallMoveTest(Node):
         self.create_subscription(
             ExtendedTelemetry, f"/robot_feedback/extended/robot{args.robot}", self.on_telem, 50)
         self.tripped: str | None = None
+        self.t_trip = None
         self.last_telem = None
         self.last_vision = None
         self.pos = None
+        self.vel = None
+        self.gyro = 0.0
         self.start = None
         # absolute heading the tether heading limit is measured from (None: start heading)
         self.heading_ref = None
         self.latest_wheel_vel = None
         self.target = None
+        self.vel_target = None  # [vx, vy, w] global: velocity-mode command, overrides target while set
+        self.approaching = False
         self.t0 = time.monotonic()
         self.log = []
         self._tick = 0
@@ -109,12 +127,35 @@ class SmallMoveTest(Node):
     def trip(self, reason: str):
         if self.tripped is None:
             self.tripped = reason
-            self.get_logger().error(f"SAFETY TRIP: {reason} -> BCM_OFF")
+            self.t_trip = time.monotonic()
+            self.get_logger().error(f"SAFETY TRIP: {reason} -> "
+                                    + ("active brake, then BCM_OFF" if self.lim.area else "BCM_OFF"))
         self.send_off()
+
+    def braking(self):
+        """Untethered and within brake_s of a trip: the stop command is the active brake."""
+        return (self.lim.area is not None and self.t_trip is not None
+                and time.monotonic() - self.t_trip < self.lim.brake_s)
+
+    def stop(self):
+        """Stop the robot before exiting: hold the post-trip brake to its end, then BCM_OFF.
+        A second Ctrl-C here still sends the stop commands before it propagates."""
+        try:
+            while self.braking():
+                self.send_off()
+                time.sleep(0.01)
+            for _ in range(20):
+                self.send_off()
+                time.sleep(0.01)
+        except KeyboardInterrupt:
+            for _ in range(20):
+                self.send_off()
+            raise
 
     def send_off(self):
         msg = RobotMotionCommand()
-        msg.body_control_mode = RobotMotionCommand.BCM_OFF
+        msg.body_control_mode = (RobotMotionCommand.BCM_ESTOP_BRAKE if self.braking()
+                                 else RobotMotionCommand.BCM_OFF)
         msg.kick_request = RobotMotionCommand.KR_DISABLE
         self.cmd_pub.publish(msg)
 
@@ -134,7 +175,11 @@ class SmallMoveTest(Node):
         if self.record:
             row = telem_row(msg)
             if self.record_imu:
-                acc = list(getattr(msg.body_control_telemetry, "imu_accel_xy", []))[:2]
+                b = msg.body_control_telemetry
+                acc = list(getattr(b, "imu_accel_xy", []))[:2]
+                bias = list(getattr(b, "imu_accel_bias_xy", []))[:2]
+                if len(bias) == 2:  # older firmware does not send the bias: corrected values only
+                    acc = [a + c for a, c in zip(acc, bias)]
                 row += acc + [float("nan")] * (2 - len(acc))
             self.rows.append(row)
         self.last_telem = now
@@ -148,6 +193,8 @@ class SmallMoveTest(Node):
         wv = np.array([getattr(msg, m).velocity_telemetry.wheel_vel_rads for m in MOTORS])
         err = any(getattr(msg, m).master_error for m in MOTORS)
         self.pos = pos
+        self.vel = vel
+        self.gyro = gyro
         self.latest_wheel_vel = wv
         traj = np.array(b.traj_pos[:3], dtype=float)
         self.log.append(np.concatenate([[now - self.t0], pos, vel, [gyro], cur, wv, traj,
@@ -185,17 +232,28 @@ class SmallMoveTest(Node):
 
     # ---------------- command ----------------
     def publish(self):
-        if self.tripped or self.target is None:
+        if self.tripped or (self.target is None and self.vel_target is None):
             self.send_off()
             return
         a = self.args
+        if self.vel_target is not None:
+            msg = RobotMotionCommand()
+            msg.body_control_mode = RobotMotionCommand.BCM_GLOBAL_VELOCITY
+            msg.velocity.x, msg.velocity.y, msg.velocity.theta = map(float, self.vel_target)
+            msg.limit_acc_linear = a.vel_amax if a.vel_amax is not None else a.amax
+            msg.limit_acc_angular = a.alphamax
+            msg.kick_request = RobotMotionCommand.KR_DISABLE
+            self.cmd_pub.publish(msg)
+            return
         msg = RobotMotionCommand()
         msg.body_control_mode = RobotMotionCommand.BCM_GLOBAL_POSITION
         msg.pose.x, msg.pose.y, msg.pose.theta = map(float, self.target)
-        msg.limit_vel_linear = a.vmax
-        msg.limit_acc_linear = a.amax
-        msg.limit_vel_angular = a.wmax
-        msg.limit_acc_angular = a.alphamax
+        # driving to the start pose (approach) uses the gentle --approach-* limits when given
+        slow = self.approaching and a.approach_amax is not None
+        msg.limit_vel_linear = a.approach_vmax if slow else a.vmax
+        msg.limit_acc_linear = a.approach_amax if slow else a.amax
+        msg.limit_vel_angular = a.approach_wmax if slow else a.wmax
+        msg.limit_acc_angular = a.approach_alphamax if slow else a.alphamax
         msg.kick_request = RobotMotionCommand.KR_DISABLE
         self.cmd_pub.publish(msg)
 
@@ -230,8 +288,19 @@ def make_parser():
                     help="absolute tether box half-width (m) in field x and y")
     ap.add_argument("--square", action="store_true",
                     help="drive the square home -> +dx -> +dx+dy -> +dy -> home (heading fixed), --cycles laps")
+    ap.add_argument("--vel-sine", action="store_true",
+                    help="with --sine-period: sweep in velocity mode, v(t) = V sin(w t) along (dx, dy), V = |dx, dy| / 2 * w, "
+                         "so the position follows the same home -> away -> home profile as the position-mode sweep")
+    ap.add_argument("--vel-amax", type=float, default=None,
+                    help="velocity-mode accel limit (m/s^2) during --vel-sine (default --amax; position moves keep --amax)")
     ap.add_argument("--sine-period", type=float, default=0.0,
                     help="if > 0: sweep the target home -> away -> home sinusoidally (period s) for --cycles periods")
+    ap.add_argument("--approach-amax", type=float, default=None,
+                    help="linear accel limit (m/s^2) while driving to --home before the test (default: --amax); "
+                         "the robot then settles at home before the cycles start")
+    ap.add_argument("--approach-vmax", type=float, default=0.6)
+    ap.add_argument("--approach-wmax", type=float, default=1.5)
+    ap.add_argument("--approach-alphamax", type=float, default=3.0)
     ap.add_argument("--out", type=str, default="analysis/data/small_move")
     return ap
 
@@ -261,18 +330,46 @@ def wait_for_fresh_vision(node, timeout=10.0, settle=0.5, max_age=0.25):
     return False
 
 
-def run_move(node, args):
+def settle(node, target, pos_tol=0.01, vel_tol=0.05, w_tol=0.25, steady=0.3, timeout=3.0):
+    """Hold target until the robot is steady there (within pos_tol m, below vel_tol m/s and
+    w_tol rad/s for steady s). False on a trip; on timeout it returns True anyway (the
+    robot is held, just not as still as asked)."""
+    node.target = target
+    end = time.monotonic() + timeout
+    since = None
+    while time.monotonic() < end:
+        if node.tripped:
+            return False
+        p, v = node.pos, node.vel
+        if p is not None and v is not None and math.hypot(*(p[:2] - target[:2])) < pos_tol \
+                and math.hypot(v[0], v[1]) < vel_tol and abs(node.gyro) < w_tol:
+            since = time.monotonic() if since is None else since
+            if time.monotonic() - since >= steady:
+                return True
+        else:
+            since = None
+        time.sleep(0.005)
+    node.get_logger().warn(f"not steady at {target} after {timeout:.0f} s; continuing (still holding)")
+    return node.tripped is None
+
+
+def run_move(node, args, release=True):
     """One test with node.args = args: drive to and hold home, then the cycles (or square
-    laps or sine sweep). The node must already be receiving telemetry. Returns
-    (code, reason): 0 done, 1 refused (outside the tether box or TDP_AREA), 2 tripped
-    (reason is the trip). Leaves the robot commanded off (target None)."""
+    laps or sine sweep), ending once the robot is steady at home. The node must already be
+    receiving telemetry. Returns (code, reason): 0 done, 1 refused (outside the tether box
+    or TDP_AREA), 2 tripped (reason is the trip). release=True leaves the robot commanded
+    off (target None); release=False keeps holding home after a finished move, so a caller
+    running moves back to back never lets the robot go between them."""
     node.args = args
     node.tripped = None
-    node.target = None
+    node.t_trip = None
+    node.sine_t0 = None
+    node.approaching = False
     try:
         return _run_move(node, args)
     finally:
-        node.target = None
+        if release or node.tripped:
+            node.target = None
 
 
 def _run_move(node, args):
@@ -288,17 +385,26 @@ def _run_move(node, args):
         L.field_y_abs = args.box
         L.xy_abs = 2.0 * args.box
     max_step = L.xy_abs - 0.04
-    if (abs(args.dx) > max_step or abs(args.dy) > max_step or abs(args.dtheta_deg) > 91 or args.hold > 10
+    tethered = L.area is None
+    if (abs(args.dx) > max_step or abs(args.dy) > max_step or (tethered and abs(args.dtheta_deg) > 91) or args.hold > 10
             or not all(L.inside(p, 0.01) for p in (home, away))
             or np.any(np.abs((np.array([home, away]) - node.start)[:, :2]) > L.xy_abs - 0.01)
-            or any(abs(math.remainder(p[2] - node.heading_ref, 2 * math.pi)) > math.radians(91) for p in (home, away))
+            or (tethered and any(abs(math.remainder(p[2] - node.heading_ref, 2 * math.pi)) > math.radians(91)
+                                 for p in (home, away)))
             or (args.square and np.any(np.abs(home[:2] + np.array([args.dx, args.dy]) - node.start[:2]) > L.xy_abs - 0.01))):
         reason = "move too large for the " + ("TDP_AREA" if L.area else "tether box")
         node.get_logger().error(reason)
         return 1, reason
     node.get_logger().info(f"home {home}, away {away}")
     node.target = home
-    ok = spin_for(node, args.hold if args.home is None else max(args.hold, 4.0))
+    if args.approach_amax is not None:
+        node.approaching = True
+        try:
+            ok = settle(node, home, timeout=15.0) and spin_for(node, args.hold)
+        finally:
+            node.approaching = False
+    else:
+        ok = spin_for(node, args.hold if args.home is None else max(args.hold, 4.0))
     if args.square:
         corners = [home + np.array(c) for c in ((args.dx, 0.0, 0.0), (args.dx, args.dy, 0.0), (0.0, args.dy, 0.0), (0.0, 0.0, 0.0))]
         for lap in range(args.cycles):
@@ -313,22 +419,33 @@ def _run_move(node, args):
         delta = away - home
         delta[2] = math.remainder(delta[2], 2 * math.pi)
         t_start = time.monotonic()
-        while ok and (t := time.monotonic() - t_start) < args.cycles * args.sine_period:
-            node.target = home + delta * 0.5 * (1.0 - math.cos(2.0 * math.pi * t / args.sine_period))
-            ok = spin_for(node, 0.01)
+        node.sine_t0 = t_start  # host time of the sweep's phase origin, for frequency-response fits
+        w = 2.0 * math.pi / args.sine_period
+        try:
+            while ok and (t := time.monotonic() - t_start) < args.cycles * args.sine_period:
+                if args.vel_sine:
+                    v = delta[:2] * 0.5 * w * math.sin(w * t)
+                    node.vel_target = np.array([v[0], v[1], 0.0])
+                else:
+                    node.target = home + delta * 0.5 * (1.0 - math.cos(w * t))
+                ok = spin_for(node, 0.005 if args.vel_sine else 0.01)
+        finally:
+            node.vel_target = None
         node.target = home
         ok = ok and spin_for(node, args.hold)
     for i in range(args.cycles if args.sine_period <= 0 and not args.square else 0):
         if not ok:
             break
+        # each end: wait until the robot has arrived and is steady, then dwell --hold s
+        # (a fixed --hold from the target change cut legs longer than --hold short)
         node.get_logger().info(f"cycle {i + 1}: -> away")
-        node.target = away
-        ok = spin_for(node, args.hold)
+        ok = settle(node, away, timeout=10.0) and spin_for(node, args.hold)
         if not ok:
             break
         node.get_logger().info(f"cycle {i + 1}: -> home")
-        node.target = home
-        ok = spin_for(node, args.hold)
+        ok = settle(node, home, timeout=10.0) and spin_for(node, args.hold)
+    if ok:
+        settle(node, home)
     return (0, None) if node.tripped is None else (2, node.tripped)
 
 
@@ -349,9 +466,7 @@ def main():
         return run_move(node, args)[0]
     finally:
         node.target = None
-        for _ in range(20):
-            node.send_off()
-            time.sleep(0.01)
+        node.stop()
         out = Path(args.out)
         out.mkdir(parents=True, exist_ok=True)
         f = out / time.strftime("small_move_%Y%m%d_%H%M%S.npz")

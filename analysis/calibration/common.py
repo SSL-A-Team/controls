@@ -27,12 +27,69 @@ M = np.array([[-math.cos(ALPHA), -math.cos(BETA), math.cos(BETA), math.cos(ALPHA
 def add_common_args(ap, pose_required=True, amax_nargs=None):
     ap.add_argument("-r", "--robot", type=int, default=2, help="robot id")
     ap.add_argument("--home", type=str, required=pose_required,
-                    help="absolute home position 'x,y,theta' (inside the tether box)")
+                    help="absolute home position 'x,y,theta', or 'center' (area center at --heading-ref) where supported")
     ap.add_argument("--heading-ref", type=float, required=pose_required,
                     help="absolute heading (rad) the tests' +/-95 deg limit is measured from")
     ap.add_argument("--out", type=str, default="/tmp/calib.npz", help="telemetry recording path")
     ap.add_argument("--amax", type=float, nargs=amax_nargs, default=[3.0] if amax_nargs else 3.0,
                     help="linear accel limit of the test moves (m/s^2); lower it if the wheels slip on the floor")
+
+
+def field_area(timeout=10.0):
+    """The vision field from ROS (/field, latched by the field manager) as the TDP_AREA
+    string 'cx,cy,length,width,yaw_deg': the field-line rectangle, so the robot center is
+    kept inside the lines (the boundary strip is not assumed to be seen or safe)."""
+    import rclpy
+    from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+    from ateam_msgs.msg import FieldInfo
+
+    own = not rclpy.ok()
+    if own:
+        rclpy.init()
+    node = rclpy.create_node("field_area_probe")
+    got = []
+    qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+    node.create_subscription(FieldInfo, "/field", got.append, qos)
+    end = time.monotonic() + timeout
+    try:
+        while not got and time.monotonic() < end:
+            rclpy.spin_once(node, timeout_sec=0.1)
+    finally:
+        node.destroy_node()
+        if own:
+            rclpy.shutdown()
+    if not got:
+        raise SystemExit(f"no /field message in {timeout:.0f} s (is the bringup running and vision sending geometry?)")
+    f = got[0]
+    pts = np.array([(p.x, p.y) for p in f.field_corners.points])
+    if len(pts) >= 4:
+        (x0, y0), (x1, y1) = pts.min(0), pts.max(0)
+    else:
+        x0, x1, y0, y1 = -f.field_length / 2, f.field_length / 2, -f.field_width / 2, f.field_width / 2
+    if x1 - x0 <= 0 or y1 - y0 <= 0:
+        raise SystemExit(f"/field has no usable size (length {f.field_length}, width {f.field_width})")
+    return f"{(x0 + x1) / 2:.4f},{(y0 + y1) / 2:.4f},{x1 - x0:.4f},{y1 - y0:.4f},0"
+
+
+def resolve_area(spec):
+    """--area value -> TDP_AREA string or None: 'ros' reads /field, 'none' is the tether box."""
+    if spec is None or spec.strip().lower() in ("none", "tether"):
+        return None
+    if spec.strip().lower() == "ros":
+        area = field_area()
+        print(f"area from /field: {area} (cx, cy, length, width, yaw)")
+        return area
+    return spec
+
+
+def resolve_home(home, area, heading):
+    """--home 'center' -> the area center at the given heading; otherwise unchanged."""
+    if home is None or home.strip().lower() != "center":
+        return home
+    if area is None:
+        return f"0,0,{heading}"
+    cx, cy = (float(v) for v in area.split(",")[:2])
+    return f"{cx:.4f},{cy:.4f},{heading}"
 
 
 def test_cmd(script, args, *extra):
@@ -103,10 +160,11 @@ def record_moves(args, cmds, retries=2, record_imu=False):
                 margs = parse(list(map(str, cmd[2:])))
                 for attempt in range(retries + 1):
                     t0 = time.monotonic()
-                    code, reason = smt.run_move(node, margs)
+                    code, reason = smt.run_move(node, margs, release=False)
                     log.append(dict(dx=margs.dx, dy=margs.dy, dtheta_deg=margs.dtheta_deg, amax=margs.amax,
                                     attempt=attempt + 1, t_start=t0, t_end=time.monotonic(),
-                                    code=code, reason=reason or ""))
+                                    code=code, reason=reason or "",
+                                    sine_t0=getattr(node, "sine_t0", None)))
                     if code == 0 or reason != "vision stale" or attempt == retries:
                         break
                     print(f"  move ({margs.dx:g}, {margs.dy:g}): vision stale, retrying ({attempt + 2}/{retries + 1}) "
@@ -123,9 +181,7 @@ def record_moves(args, cmds, retries=2, record_imu=False):
         print("  interrupted: robot off, saving what was recorded")
     finally:
         node.target = None
-        for _ in range(20):
-            node.send_off()
-            time.sleep(0.01)
+        node.stop()
         executor.shutdown()
         spin.join(timeout=1.0)
         node.destroy_node()

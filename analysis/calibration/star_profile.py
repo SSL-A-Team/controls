@@ -44,8 +44,9 @@ says a wheel saturates.
    recordings (pooled = all legs of the group).
 
     # 24 directions x 3 trials at 2 accels on the test patch, analyze later
-    python analysis/calibration/star_profile.py -r 3 --home=-0.515,0,3.14 --heading-ref 3.14 \\
-        --area=-0.515,0,1.03,1.32,0 --directions 24 --extra-angles 30 60 --extra-repeats 2 \\
+    # (--area defaults to the vision field from ROS /field; --home center = its center)
+    python analysis/calibration/star_profile.py -r 3 --home center --heading-ref 3.14 \\
+        --directions 24 --extra-angles 30 60 --extra-repeats 2 \\
         --amax 1.5 3.0 --radius 0.3 auto --trials 3 --config shipped --out-dir 'analysis/data/star_{date}' --record-only --resume --no-pause
     python analysis/calibration/star_profile.py --fit-files 'analysis/data/star_*/r*.npz' \\
         --csv analysis/data/star.csv --plot analysis/data/star_figures
@@ -68,7 +69,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(__file__))
 from common import (CONTROLS_ROOT, M, R, add_common_args, load, read_meta,  # noqa: E402
-                    record_moves, save_recording, test_cmd, wheels)
+                    record_moves, resolve_area, resolve_home, save_recording, test_cmd, wheels)
 
 FF_LIMIT_A = 6.63  # control-board WHEEL_FF_CURRENT_LIMIT_A (controller_params.rs)
 TETHER_BOX = 0.25  # m, small_move_test SafetyLimits absolute box without TDP_AREA
@@ -169,6 +170,10 @@ def legs(t, g, model, meta, exclude=()):
     tlim = wheels(g, "tlim") > 0.5
     vbus = wheels(g, "vbus")
     home = np.array([float(v) for v in str(meta.get("home", "nan,nan,nan")).split(",")][:2])
+    # Recordings with moves between several poses (straightaway.py) list each commanded
+    # segment [x0, y0, x1, y1]; a leg must run one of them (either way), which also drops
+    # the repositioning moves between them.
+    segments = np.array(meta.get("segments", []), float).reshape(-1, 4)
     radius = float(meta.get("radius", 0.0))
     amax = float(meta.get("amax", math.nan))
     cmd_dirs = sorted({round(float(a) % 360.0, 2) for a in meta.get("directions_deg", [])}
@@ -183,8 +188,16 @@ def legs(t, g, model, meta, exclude=()):
         length = float(np.linalg.norm(end - start))
         if b - a < 10 or length < max(0.05, 0.5 * radius):
             continue
-        if np.all(np.isfinite(home)) and min(np.linalg.norm(start - home), np.linalg.norm(end - home)) > 0.03:
+        if len(segments):
+            fwd = np.hypot(*(segments[:, :2] - start).T) + np.hypot(*(segments[:, 2:] - end).T)
+            rev = np.hypot(*(segments[:, 2:] - start).T) + np.hypot(*(segments[:, :2] - end).T)
+            if min(fwd.min(), rev.min()) > 0.06:
+                continue
+            out_leg = fwd.min() <= rev.min()
+        elif np.all(np.isfinite(home)) and min(np.linalg.norm(start - home), np.linalg.norm(end - home)) > 0.03:
             continue
+        else:
+            out_leg = np.linalg.norm(start - home) <= 0.03
         if any(t_host[a] <= t1 and t_host[b - 1] >= t0 for t0, t1 in exclude):
             continue
         d = (end - start) / length
@@ -203,7 +216,9 @@ def legs(t, g, model, meta, exclude=()):
         rel = pos[a:nxt] - start
         along = rel @ d
         xtrack = np.abs(rel[:, 0] * d[1] - rel[:, 1] * d[0])
-        hdg = np.abs(wrap(g("th")[a:nxt] - g("traj_pos_w")[a:nxt]))
+        # rows without a trajectory (robot off: traj all zero) have no heading setpoint
+        has_traj = np.any(np.stack([g("traj_pos_x"), g("traj_pos_y"), g("traj_pos_w")], 1)[a:nxt] != 0.0, axis=1)
+        hdg = np.abs(wrap(g("th")[a:nxt] - g("traj_pos_w")[a:nxt]))[has_traj]
         track = np.linalg.norm(tp[a:b] - pos[a:b], axis=1)
         err = np.linalg.norm(pos[a:nxt] - end, axis=1)
         r5 = np.flatnonzero(err < 0.005)
@@ -212,7 +227,7 @@ def legs(t, g, model, meta, exclude=()):
         d_plan = -slope(tt[a:b][dec], v_plan[dec])
         a_dec = -slope(tt[a:b][dec], v_kf[dec])
         rows.append(dict(
-            leg="out" if np.linalg.norm(start - home) <= 0.03 else "back",
+            leg="out" if out_leg else "back",
             dir_deg=dir_deg, cmd_dir=cmd_dir, length_m=length, a_cmd=amax, v_peak=float(v_kf.max()),
             a_plan=a_plan, a_acc=a_acc, a_model=model.feasible(dir_deg),
             d_plan=d_plan, a_dec=a_dec, d_model=model.feasible(dir_deg, braking=True),
@@ -620,9 +635,10 @@ def main():
     rec.add_argument("--config", type=str, default="",
                      help="firmware config label (e.g. shipped, nocap, clip): in the file name and metadata, "
                           "and a separate group in the analysis")
-    rec.add_argument("--area", type=str, default=None,
-                     help="'cx,cy,length,width[,yaw_deg]' field area the spokes must stay in (sets TDP_AREA); "
-                          "without it the +/-0.25 m tether box applies")
+    rec.add_argument("--area", type=str, default="ros",
+                     help="field area the spokes must stay in (sets TDP_AREA, untethered): 'ros' reads the "
+                          "vision field from /field, or 'cx,cy,length,width[,yaw_deg]'; 'none' is the "
+                          "+/-0.25 m tether box")
     rec.add_argument("--abort-speed", type=float, default=None,
                      help="KF speed (m/s) that trips the move test (sets TDP_MAX_SPEED); default 2.5 with --area, "
                           "else the tether 0.8")
@@ -674,6 +690,8 @@ def main():
         return
     if args.home is None or args.heading_ref is None:
         ap.error("--home and --heading-ref are required to record")
+    args.area = resolve_area(args.area)
+    args.home = resolve_home(args.home, args.area, args.heading_ref)
     if len(args.home.split(",")) != 3:
         ap.error("--home must be 'x,y,theta'")
     if len(args.radius) not in (1, len(args.amax)):

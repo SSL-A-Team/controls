@@ -11,12 +11,16 @@ encoder speed, hall speed, speed setpoint, current setpoint, measured current (m
 of the 20 samples, unsigned), bus voltage, motor voltage command, motion type,
 torque_limited; then the controller stage fields: trajectory position / velocity
 (global, sampled after the control tick), planned acceleration (robot frame), vel_u
-(global) and accel_u (robot frame, motor side), plus the motors' master_error.
+(global) and accel_u (robot frame, motor side), plus the motors' master_error; then the
+truth fields: accelerometer x/y as the estimator used it and its learned bias (raw = acc +
+bias), the feed-forward current sent to each wheel after the clamp (A), and the active
+brake / motors off / FF clamp flags (NaN on firmware without them).
 """
 
 from __future__ import annotations
 
 import argparse
+import math
 import time
 
 import numpy as np
@@ -31,7 +35,10 @@ COLUMNS = (["t_host", "t_robot", "gyro", "vis_x", "vis_y", "vis_th", "vis_upd", 
             "vx_l", "vy_l", "vw_l", "bcm", "vis_age", "vis_old"]
            + [f"{f}{i}" for i in range(4) for f in MOTOR_FIELDS]
            + [f"{g}_{a}" for g in ("traj_pos", "traj_vel", "traj_acc", "vel_u", "acc_u") for a in "xyw"]
-           + [f"merr{i}" for i in range(4)])
+           + [f"merr{i}" for i in range(4)]
+           + ["acc_x", "acc_y", "acc_bias_x", "acc_bias_y"]
+           + [f"iff{i}" for i in range(4)]
+           + ["active_brake", "motors_off", "ff_clamped"])
 
 
 def telem_row(m):
@@ -52,6 +59,16 @@ def telem_row(m):
     for f in (b.traj_pos, b.traj_vel, b.traj_accel, b.vel_u, b.accel_u):
         row += list(f[:3])
     row += [float(getattr(m, name).master_error) for name in MOTORS]
+    # Truth fields (NaN with firmware that does not send them): the accelerometer as the
+    # estimator used it and its learned bias (raw = acc + bias), the feed-forward current
+    # sent to each wheel (A), and which output stage commanded the wheels.
+    acc = list(b.imu_accel_xy[:2])
+    bias = list(getattr(b, "imu_accel_bias_xy", []))[:2]
+    iff = list(getattr(b, "wheel_ff_current_ma", []))[:4]
+    row += acc + bias + [math.nan] * (2 - len(bias))
+    row += [i / 1000.0 for i in iff] + [math.nan] * (4 - len(iff))
+    row += [float(getattr(b, f)) if hasattr(b, f) else math.nan
+            for f in ("active_brake", "motors_off", "ff_current_clamped")]
     return row
 
 
