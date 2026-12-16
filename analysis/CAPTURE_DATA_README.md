@@ -8,18 +8,36 @@ from ROS `/field`), radio only. Start here, then:
   duration, rates and check results.
 * `CAPTURE_PLAN.md`: the test plan and a results table per recording (the quick-look findings).
 * `report/tonight_report.html`: a summary report with figures.
-* `capture_log.jsonl`: every kept, discarded and verified attempt, in order.
+* `logs/capture_log.jsonl`: every kept, discarded and verified attempt, in order.
 
 ## Folder layout
 
 | Path | Contents |
 |---|---|
-| `<name>_<YYYYMMDD_HHMMSS>/` | one ROS 2 bag per recording: zstd MCAP, `metadata.yaml`, `git.txt` (firmware/controls commit and full diff at recording time) |
-| `*_stopped/` | partial bags, stopped by the operator (not kept recordings) |
+| `bags/<NN_experiment>/<name>_<YYYYMMDD_HHMMSS>/` | one ROS 2 bag per recording: zstd MCAP, `metadata.yaml`, `git.txt` (firmware/controls commit and full diff at recording time) |
+| `bags/99_partial/` | partial bags stopped by the operator (not kept recordings) |
 | `qa/<kind>/*.npz` | per-recording QA view written by the driver script (see below); `qa/position/` are repositioning moves, not data |
-| `params_*.json` | firmware and bridge parameters read over the radio at each session start/restart |
-| `*.run*.log`, `*.bag.log` | driver and recorder console output per recording |
+| `report/tonight_report.html` | quick-look summary report (self-contained, figures embedded) |
+| `report/plots/*.png` | the figures, listed below |
+| `params/params_*.json` | firmware and bridge parameters read over the radio at each session start/restart |
+| `logs/capture_log.jsonl`, `logs/runs/*.log` | the attempt log, and driver / recorder console output per recording |
+| `tools/bag_extract.py` | ROS-free bag to numpy extractor |
 | `SHA256SUMS` | checksums: `sha256sum -c --quiet SHA256SUMS` |
+
+Experiment groups under `bags/`: `01_rest_hold`, `02_star`, `03_straightaway` (forward, sideways,
+diagonal), `04_rotate_translate`, `05_spin`, `06_sweep_position`, `07_sweep_velocity`, `08_sweep_heading`,
+`09_latency`, `10_game`.
+
+## Plots (`report/plots/`)
+
+| File | Shows |
+|---|---|
+| `accel_limits_summary.png` | achieved/planned acceleration and peak heading deviation vs the planner accel cap, per direction (forward, sideways, diagonal, star); ratios are midpoints of the per-leg ranges |
+| `bode_forward.png` | forward position-mode frequency response at the 3.0 m/s^2 cap (2 trials) |
+| `bode_fwd_side_split.png` | forward and sideways response split into firmware planner vs controller+robot |
+| `sweep_best_worst.png` | time-domain best and worst sweep points |
+| `sweep_lowf_fwd.png` | low-frequency forward sweep |
+| `sweep_live.png` | small-signal sweep at 2 Hz (0.5 s period, ~7 mm): target, firmware trajectory and robot estimate; the robot motion exceeds the drive, the noise-limited regime above ~1.4 Hz |
 
 ## Reading a bag without ROS
 
@@ -27,10 +45,10 @@ The bags embed their message definitions, so no ROS workspace is needed:
 
 ```bash
 pip install mcap mcap-ros2-support numpy
-python3 bag_extract.py hold_20261215_224156 -r 2 -o hold.npz   # flat arrays, ~1 s per bag
+python3 tools/bag_extract.py bags/01_rest_hold/hold_20261215_224156 -r 2 -o hold.npz   # flat arrays, ~1 s per bag
 ```
 
-`bag_extract.py` (copied here; also `controls/analysis/calibration/bag_extract.py`) writes
+`tools/bag_extract.py` (also `controls/analysis/calibration/bag_extract.py`) writes
 `ext__*` (extended telemetry), `cmd__*` (motion commands) and `basic__*` (battery) arrays, each group
 with a `<group>__t_bag` host receive time. Use `--samples` to keep the 20 kHz motor current windows.
 To decode other topics, iterate `mcap.reader.make_reader(f, decoder_factories=[mcap_ros2.decoder.DecoderFactory()])`
