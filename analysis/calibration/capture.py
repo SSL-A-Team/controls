@@ -56,6 +56,8 @@ def setup(args):
         raise SystemExit("needs an area (--area ros or explicit)")
     os.environ["TDP_AREA"] = args.area
     os.environ["TDP_MAX_SPEED"] = str(args.abort_speed)
+    if args.abort_gyro is not None:
+        os.environ["TDP_MAX_GYRO"] = str(args.abort_gyro)
     args.home = resolve_home(args.home, args.area, args.heading_ref)
 
 
@@ -362,6 +364,7 @@ def main():
         p.add_argument("--out-dir", required=True)
         p.add_argument("--suffix", default="")
         p.add_argument("--abort-speed", type=float, default=2.5)
+        p.add_argument("--abort-gyro", type=float, default=None, help="gyro trip (rad/s, TDP_MAX_GYRO)")
         p.add_argument("--resume", action="store_true")
         p.add_argument("--out", default="/tmp/capture.npz")  # unused; record_moves' args shape
 

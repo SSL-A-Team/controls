@@ -155,6 +155,21 @@ def plan(robot, qa):
                                    "--duration", "60", "--trials", "1", "--out-dir", f"{qa}/latency"],
          f"{qa}/latency/*latency1.npz", "move"),
     ]
+    # heading bandwidth sweep at the clean heading limit (80 rad/s^2), XY held
+    items.append(("sweep_hdg", "sweep1_hdg80",
+                  sweep + ["--dirs", "w", "--periods", "4", "2", "1.5", "1", "0.7", "0.5", "0.4", "0.333", "0.25",
+                           "--amp-deg", "120", "--alphacap", "80", "--alphamax-plan", "80", "--wmax-plan", "15.5",
+                           "--amax-plan", "1.5", "--vmax-plan", "1.0", "--min-time", "10", "--abort-gyro", "20",
+                           "--suffix", "_hdg80", "--trials", "1"],
+                  f"{qa}/sweep/*sweep1_hdg80.npz", "move"))
+    # translate while rotating: diagonal legs with a 170 deg turn during each leg (robot-frame travel direction
+    # sweeps forward -> sideways -> backward; exercises rotation compensation), heading 3 rad/s, 10 rad/s^2
+    for a in (1.5, 2.5):
+        tag = f"{round(a * 10):02d}"
+        items.append(("straight_rot", f"straight_rot170_amax{tag}",
+                      straight + ["--amax", str(a), "--dtheta-deg", "170", "--wmax", "3.0", "--alphamax", "10.0",
+                                  "--abort-gyro", "8.0", "--suffix", "_rot170"],
+                      f"{qa}/straight/*straight1_amax{tag}_v40_rot170.npz", "move"))
     # extra sideways runs: 1.25 m/s^2 and a repeat at 1.0 m/s^2 (full 4-move runs)
     for a, name, suffix in ((1.25, "straight_side_amax125", "_side"), (1.0, "straight_side_amax10_r2", "_side_r2")):
         items.append(("straight_side_extra", name,

@@ -92,7 +92,7 @@ def planned_runs(args, date):
 def record_run(args, trial, amax, path, date):
     mv = moves(args, trial)
     cmds = [test_cmd("small_move_test", args, f"--home={x:.4f},{y:.4f},{th:.4f}", "--dx", f"{dx:.4f}",
-                     "--dy", f"{dy:.4f}", "--dtheta-deg", 0.0, "--amax", amax,
+                     "--dy", f"{dy:.4f}", "--dtheta-deg", args.dtheta_deg, "--amax", amax,
                      "--alphamax", args.alphamax, "--vmax", args.vmax, "--wmax", args.wmax,
                      "--cycles", 1, "--hold", args.dwell,
                      "--approach-amax", args.approach_amax, "--approach-vmax", args.approach_vmax,
@@ -113,7 +113,7 @@ def record_run(args, trial, amax, path, date):
                 moves=[dict(segment=m[0], dir_deg=m[1], home=[m[2], m[3], m[4]], dx=m[5], dy=m[6]) for m in mv],
                 approach=dict(amax=args.approach_amax, vmax=args.approach_vmax, wmax=args.approach_wmax,
                               alphamax=args.approach_alphamax),
-                dwell=args.dwell, n_moves=len(cmds), complete=done == len(cmds), mass=args.mass,
+                dwell=args.dwell, dtheta_deg=args.dtheta_deg, n_moves=len(cmds), complete=done == len(cmds), mass=args.mass,
                 recorded=time.strftime("%Y-%m-%dT%H:%M:%S"))
     path.parent.mkdir(parents=True, exist_ok=True)
     save_recording(path, rows, columns, log, meta)
@@ -145,6 +145,8 @@ def main():
                          "are then confounded)")
     ap.add_argument("--shuffle", action="store_true", help="randomize the move order per trial")
     ap.add_argument("--moves", type=int, default=0, help="run only the first N moves (0 = all)")
+    ap.add_argument("--dtheta-deg", type=float, default=0.0,
+                    help="turn (deg, < 180) during each leg: translate while rotating (back legs turn back)")
     ap.add_argument("--dwell", type=float, default=1.0, help="hold at each end (s)")
     ap.add_argument("--approach-amax", type=float, default=1.5,
                     help="accel limit (m/s^2) of the repositioning to each move's start corner (not test data)")
@@ -156,6 +158,7 @@ def main():
     ap.add_argument("--suffix", type=str, default="")
     ap.add_argument("--config", type=str, default="", help="firmware config label (file name and metadata)")
     ap.add_argument("--abort-speed", type=float, default=3.5, help="KF speed that trips (m/s, TDP_MAX_SPEED)")
+    ap.add_argument("--abort-gyro", type=float, default=None, help="gyro trip (rad/s, TDP_MAX_GYRO; default 4)")
     ap.add_argument("--retries", type=int, default=2, help="re-runs of a move that trips on stale vision")
     ap.add_argument("--dry-run", action="store_true", help="print the plan without moving the robot")
     ap.add_argument("--record-only", action="store_true", help="skip the per-recording analysis")
@@ -172,6 +175,8 @@ def main():
         raise SystemExit("straightaways need an area (--area ros or explicit)")
     os.environ["TDP_AREA"] = args.area
     os.environ["TDP_MAX_SPEED"] = str(args.abort_speed)
+    if args.abort_gyro is not None:
+        os.environ["TDP_MAX_GYRO"] = str(args.abort_gyro)
     args.segments = segments(args.area, args.margin)
     D = leg_length(args)
     date = time.strftime("%d%b%Y").upper()
