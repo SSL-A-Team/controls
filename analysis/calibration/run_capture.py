@@ -175,6 +175,14 @@ def plan(robot, qa):
         items.append(("straight_side_extra", name,
                       straight + ["--amax", str(a), "--dir-offset-deg", "90", "--suffix", suffix],
                       f"{qa}/straight/*straight1_amax{round(a * 10):02d}_v40{suffix}.npz", "move"))
+    # game-style point-to-point driving: random large / medium / small targets at irregular times, some mid-move,
+    # 30 rad/s^2, 90 s per trial. 2.0 m/s^2 (one trial) loses tracking on sideways moves (61 mm median peak error vs
+    # 14 forward), so the repeated trials run at the 1.5 m/s^2 sideways ceiling
+    game = [PY, "-u", f"{cal}/game_drive.py", "-r", robot, "--out-dir", f"{qa}/game"]
+    items.append(("game", "game1_amax20", game + ["--trials", "1", "--amax", "2.0"], f"{qa}/game/*game1_amax20.npz", "move"))
+    for trial in (1, 2, 3):
+        items.append(("game", f"game{trial}_amax15", game + ["--trials", str(trial), "--amax", "1.5"],
+                      f"{qa}/game/*game{trial}_amax15.npz", "move"))
     return items
 
 

@@ -130,9 +130,10 @@ wherever the experiment allows (rest, hold, star).
 | straight_rot170_amax15 | verified, 4/4; diagonal legs turning 170 deg during each leg at 1.5 m/s^2: acc/plan 0.88-0.95 (1.00-1.04 without rotation), cross-track up to 71 mm (22), path tracking rms 37 mm (14), heading vs plan 2.7 deg rms, gyro to 3.6 rad/s. at 2.5 m/s^2 (straight_rot170_amax25): acc/plan 0.87-1.09 (0.99-1.05 without rotation), cross-track up to 54 mm (30), path tracking rms 37 mm (25), heading vs plan 5.6 deg rms (1.8), peak 1.70 m/s (1.85), gyro to 4.7 rad/s, 4% current saturation |
 | straight_side_amax18 (1.75 m/s^2) | verified, one out-and-back: acc/plan 0.86-0.88, braking 0.96-1.08, cross-track up to 57 mm, heading dev up to 23.5 deg |
 | straight_side_amax20 | verified, one out-and-back only (aggressive): acc/plan 0.70-0.78, braking 0.15-0.78, cross-track up to 189 mm, heading dev up to 24.5 deg, FF at the 6.65 A limit |
+| game1_amax20, game{1,2,3}_amax15 | verified; game-style point-to-point (`game_drive.py`): 90 s each, 74-80 random targets (large >= 0.6 m, medium, small 2-20 cm), 21-34 sent mid-move, 40% with heading changes up to 120 deg, 30 rad/s^2. At 2.0 m/s^2 sideways moves lose tracking (peak error median 61 mm, worst 121 mm, heading to 20 deg; forward 14 mm), so the 3 repeated trials run at 1.5 m/s^2: tracking vs plan rms 13.5 / 13.7 / 16.2 mm (2.0: 23.0), p95 28-36 mm (52), max 63-84 mm (135); heading rms 1.0-1.4 deg (2.5); arrivals within 3.1-3.3 mm median, 11 mm worst; time to within 2 cm: large 1.2-1.3 s, medium 0.8-0.9 s, small 0.4-0.6 s; peak 1.17-1.31 m/s, no current saturation |
 
-Not yet recorded: sweep2_small (0.25-1.43 Hz), cruise straightaways, latency, sweeps,
-calibration fits. Session 1 npz recordings (`capture_15DEC2026`) are superseded except the single
+Not recorded: sweep2_small (0.25-1.43 Hz), cruise straightaways, controller ablation (needs stage-test
+firmware). Manifest of every bag: `<session>/MANIFEST.md` (`make_manifest.py`). Session 1 npz recordings (`capture_15DEC2026`) are superseded except the single
 4.5 m/s^2 star.
 
 ## 7. Session 1 log (15 Dec 2026)
