@@ -8,6 +8,7 @@ The shared code is written primarily in Rust with C interface bindings.
 
 * **ateam-controls** — Primary Rust crate for control algorithms
 * **ateam-controls-c** — C-compatible library and headers
+* **python/ateam_controls_analysis** — ROS-free analysis library (current loop model, step analysis)
 * **analysis** — Robot calibration routines and ROS motion test scripts
 * **cpp_tests** — Tests for the C-compatible bindings
 
@@ -50,7 +51,14 @@ ctest
 ```bash
 uv sync
 source .venv/bin/activate
+pytest
 ```
+
+`uv sync` installs `ateam_controls_analysis` (in `python/`) with the analysis
+dependencies. It must not import ROS (`python/tests/test_no_ros_imports.py`
+checks): ROS tools use it through software's `ateam_controls` package, which
+installs it, and present results there. It runs on Jazzy's numpy 1.26, so no
+numpy 2 only APIs.
 
 ## Analysis
 
