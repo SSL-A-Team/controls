@@ -1,5 +1,7 @@
-use crate::controller::context::{ControlContext, ManeuverSetpoints, TrackedTrajectory};
+use crate::controller::context::ControlContext;
+use crate::controller::{WheelOutput, tracking};
 use crate::maneuvers::{Maneuver, command_key, id, or_default};
+use crate::trajectory::TrackedTrajectory;
 use crate::trajectory::position::{BangBangTraj3D, TrajectoryParams};
 use crate::{ControlsError, Vector3f};
 use core::f32::consts::PI;
@@ -71,10 +73,6 @@ impl Default for GlobalPositionManeuver {
 
 impl Maneuver for GlobalPositionManeuver {
     const REQUIRES_VISION: bool = true;
-
-    fn reset(&mut self) {
-        self.orient_lag = None;
-    }
 }
 
 impl GlobalPositionManeuver {
@@ -87,7 +85,7 @@ impl GlobalPositionManeuver {
         max_angular_vel: f32,
         max_linear_acc: f32,
         max_angular_acc: f32,
-    ) -> Result<ManeuverSetpoints, ControlsError> {
+    ) -> Result<WheelOutput, ControlsError> {
         let key = command_key(
             id::GLOBAL_POSITION,
             &[
@@ -102,8 +100,10 @@ impl GlobalPositionManeuver {
         );
         let default_params = TrajectoryParams::default();
         let traj_params = TrajectoryParams {
-            max_vel_linear: ctx
-                .cap_linear_speed(or_default(max_linear_vel, default_params.max_vel_linear)),
+            max_vel_linear: tracking::cap_linear_speed(
+                ctx,
+                or_default(max_linear_vel, default_params.max_vel_linear),
+            ),
             max_vel_angular: or_default(max_angular_vel, default_params.max_vel_angular),
             max_accel_linear: or_default(max_linear_acc, default_params.max_accel_linear),
             max_accel_angular: or_default(max_angular_acc, default_params.max_accel_angular),
@@ -111,7 +111,7 @@ impl GlobalPositionManeuver {
         };
         let max_centripetal_acc = ctx.params.max_centripetal_acc;
         let dt = ctx.dt;
-        let heading = ctx.state_estimate.z;
+        let heading = ctx.estimate.state.z;
         let theta = match self.orient_lag.as_mut() {
             Some(lag) => lag.process(
                 target.z,
@@ -132,8 +132,8 @@ impl GlobalPositionManeuver {
         // Trajectory replanned every tick from its own state toward the (filtered)
         // target, with the angular velocity limit lowered for the centripetal
         // acceleration at the current linear trajectory velocity.
-        if !ctx.trajectory_open_loop
-            && let Some(TrackedTrajectory::BangBang(t)) = ctx.trajectory.as_mut()
+        if !ctx.tracking.open_loop
+            && let Some(TrackedTrajectory::BangBang(t)) = ctx.tracking.trajectory.as_mut()
         {
             let mut params = traj_params;
             params.max_vel_angular = angular_vel_limit(
@@ -144,7 +144,7 @@ impl GlobalPositionManeuver {
             *t = BangBangTraj3D::from_target_pos(t.state, target_pos, params)?;
         }
 
-        ctx.run_traj_track(&key, traj_params.max_accel_angular, |seed| {
+        let setpoints = tracking::track(ctx, &key, traj_params.max_accel_angular, |seed| {
             let mut params = traj_params;
             params.max_vel_angular = angular_vel_limit(
                 hypotf(seed[3], seed[4]),
@@ -153,6 +153,7 @@ impl GlobalPositionManeuver {
             );
             let traj = BangBangTraj3D::from_target_pos(seed, target_pos, params)?;
             Ok(TrackedTrajectory::BangBang(traj))
-        })
+        })?;
+        Ok(tracking::wheel_setpoints(ctx, setpoints))
     }
 }

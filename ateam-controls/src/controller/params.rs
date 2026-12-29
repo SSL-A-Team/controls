@@ -126,12 +126,11 @@ pub const BRAKE_KP: f32 = 0.01; // A / (rad/s)
 pub const BRAKE_ANTI_JITTER_RADS: f32 = 5.0; // rad/s
 pub const BRAKE_MAX_CURRENT_A: f32 = 1.0; // A
 
-/// Trajectory divergence recovery: per-wheel speed (rad/s) below which all
-/// wheels are considered stopped, and the number of consecutive ticks they must
-/// stay below it for active braking to be "finished" (1 kHz, 1 tick = 1 ms). Once stopped, the controller resets and resumes from the fresh state
-/// estimate.
-pub const TRACKING_DIVERGENCE_RECOVERY_REST_WHEEL_VEL: f32 = 50.0; // rad/s
-pub const TRACKING_DIVERGENCE_RECOVERY_REST_TICKS: u32 = 1;
+/// Brake to rest: per-wheel speed (rad/s) below which all wheels are considered
+/// stopped, and the number of consecutive ticks they must stay below it for a brake to
+/// rest to finish (1 kHz, 1 tick = 1 ms). Radio-tunable as `TRACKING_DIVERGENCE_RECOVERY`.
+pub const BRAKE_REST_WHEEL_VEL: f32 = 50.0; // rad/s
+pub const BRAKE_REST_TICKS: u32 = 1;
 
 // Vision outlier gate parameters.
 //
@@ -176,6 +175,13 @@ pub const IMU_ACCEL_SAMPLE_RATE_HZ: f32 = 1600.0;
 /// defaults are the compiled constants above.
 #[derive(Clone, Copy, Debug)]
 pub struct ControlParams {
+    /// XY position feedback [K (1/s), MAX (m/s), ANTI_JITTER (m)] (FB_POS).
+    pub pos_fb_xy: Vector3f,
+    /// Angular feedback [POS_K (1/s), POS_MAX (rad/s), ANTI_JITTER (rad), VEL_K] (FB_POS).
+    pub pos_fb_w: Vector4f,
+    /// Tracking divergence thresholds [pos linear (m), pos angular (rad), vel linear (m/s),
+    /// vel angular (rad/s)] (ERROR_TRACKING_DIVERGENCE_THRESHOLD).
+    pub tracking_divergence_thresh: Vector4f,
     /// Encoder model gain per local axis [x, y] (ENC_MODEL).
     pub enc_model_k: [f32; 2],
     /// Encoder model time constant per unit speed, s / (m/s), per local axis [x, y].
@@ -199,9 +205,10 @@ pub struct ControlParams {
     pub brake_kp: f32,
     pub brake_anti_jitter_rads: f32,
     pub brake_max_current_a: f32,
-    /// Divergence recovery rest wheel speed, rad/s, and ticks (TRACKING_DIVERGENCE_RECOVERY).
-    pub recovery_rest_wheel_vel_radps: f32,
-    pub recovery_rest_ticks: u32,
+    /// Brake to rest: wheel speed, rad/s, and ticks below it that count as at rest
+    /// (TRACKING_DIVERGENCE_RECOVERY).
+    pub rest_wheel_vel_radps: f32,
+    pub rest_ticks: u32,
     /// Time without a control packet before motor commands are locked out, s (COMMAND_TIMEOUT).
     pub command_timeout_s: f32,
     /// IMU X/Y acceleration low-pass cutoff, Hz (IMU_ACCEL).
@@ -211,6 +218,9 @@ pub struct ControlParams {
 impl Default for ControlParams {
     fn default() -> Self {
         Self {
+            pos_fb_xy: POS_FB_XY,
+            pos_fb_w: POS_FB_W,
+            tracking_divergence_thresh: TRACKING_DIVERGENCE_THRESHOLD,
             enc_model_k: ENC_MODEL_K,
             enc_model_t: ENC_MODEL_T,
             wheel_current_slope_limit_a_per_s: WHEEL_CURRENT_SLOPE_LIMIT_A_PER_S,
@@ -224,8 +234,8 @@ impl Default for ControlParams {
             brake_kp: BRAKE_KP,
             brake_anti_jitter_rads: BRAKE_ANTI_JITTER_RADS,
             brake_max_current_a: BRAKE_MAX_CURRENT_A,
-            recovery_rest_wheel_vel_radps: TRACKING_DIVERGENCE_RECOVERY_REST_WHEEL_VEL,
-            recovery_rest_ticks: TRACKING_DIVERGENCE_RECOVERY_REST_TICKS,
+            rest_wheel_vel_radps: BRAKE_REST_WHEEL_VEL,
+            rest_ticks: BRAKE_REST_TICKS,
             command_timeout_s: COMMAND_TIMEOUT_S,
             imu_accel_lpf_cutoff_hz: IMU_ACCEL_LPF_CUTOFF_HZ,
         }

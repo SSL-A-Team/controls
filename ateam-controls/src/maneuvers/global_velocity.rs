@@ -1,4 +1,5 @@
-use crate::controller::context::{ControlContext, ManeuverSetpoints};
+use crate::controller::context::ControlContext;
+use crate::controller::{WheelOutput, tracking};
 use crate::maneuvers::{Maneuver, command_key, id, or_default};
 use crate::trajectory::position::TrajectoryParams;
 use crate::trajectory::velocity::VelocityFrame;
@@ -20,9 +21,9 @@ impl GlobalVelocityManeuver {
         velocity: Vector3f,
         max_linear_acc: f32,
         max_angular_acc: f32,
-    ) -> Result<ManeuverSetpoints, ControlsError> {
+    ) -> Result<WheelOutput, ControlsError> {
         // Velocity ramp: velocity and acceleration feed-forward only,
-        // no position feedback (see ControlContext::run_vel_track).
+        // no position feedback (see tracking::track_velocity).
         let p = TrajectoryParams::default();
         let key = command_key(
             id::GLOBAL_VELOCITY,
@@ -34,15 +35,18 @@ impl GlobalVelocityManeuver {
                 max_angular_acc,
             ],
         );
-        ctx.run_vel_track(
+        let max_vel_linear = tracking::cap_linear_speed(ctx, p.max_vel_linear);
+        let setpoints = tracking::track_velocity(
+            ctx,
             &key,
             VelocityFrame::Global,
             velocity,
-            ctx.cap_linear_speed(p.max_vel_linear),
+            max_vel_linear,
             p.max_vel_angular,
             or_default(max_linear_acc, p.max_accel_linear),
             or_default(max_angular_acc, p.max_accel_angular),
-        )
+        )?;
+        Ok(tracking::wheel_setpoints(ctx, setpoints))
     }
 }
 

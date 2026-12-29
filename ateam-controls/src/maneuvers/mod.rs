@@ -1,10 +1,13 @@
-//! Motion maneuvers, one per body control mode. Each turns its command (plain values,
-//! with 0 for "default" on the limits) into local-frame setpoints every tick using the
-//! tracking helpers of [`ControlContext`].
+//! Motion maneuvers. A maneuver gets the whole controller state (`ControlContext`) every
+//! tick and returns the motor mode and wheel setpoints; the commanded maneuvers take
+//! their command as plain values (0 for "default" on the limits) and plan and track a
+//! trajectory with `controller::tracking`. `ActiveManeuver` holds the running maneuver
+//! and decides between the stop states (off, brakes) and the commanded maneuver.
 
 // The maneuver commands are passed as plain values.
 #![allow(clippy::too_many_arguments)]
 
+pub mod brake;
 pub mod global_acceleration;
 pub mod global_acceleration_open_loop;
 pub mod global_position;
@@ -17,17 +20,153 @@ pub mod local_velocity;
 pub mod point_line;
 pub mod point_pivot;
 
-pub use crate::controller::context::{ControlContext, ManeuverSetpoints};
+use crate::controller::context::ControlContext;
+use crate::controller::tracking;
+use crate::controller::{MotorMode, WheelOutput};
 use crate::trajectory::line::LinearParams;
 use crate::trajectory::pivot::{PivotDirection, PivotParams};
+use crate::{ControlsError, Vector4f};
+use brake::BrakeManeuver;
+use global_acceleration::GlobalAccelerationManeuver;
+use global_acceleration_open_loop::GlobalAccelerationOpenLoopManeuver;
+use global_position::GlobalPositionManeuver;
+use global_velocity::GlobalVelocityManeuver;
+use heading_line::HeadingLineManeuver;
+use heading_pivot::HeadingPivotManeuver;
+use local_acceleration::LocalAccelerationManeuver;
+use local_acceleration_open_loop::LocalAccelerationOpenLoopManeuver;
+use local_velocity::LocalVelocityManeuver;
+use point_line::PointLineManeuver;
+use point_pivot::PointPivotManeuver;
 
 pub trait Maneuver {
-    /// Maneuver can only run with active vision. While vision is inactive and
-    /// this maneuver is commanded, the body controller holds it and active-brakes.
+    /// The maneuver only runs with active vision: it is not started without vision, and
+    /// the robot brakes to rest when vision is lost while it runs.
     const REQUIRES_VISION: bool = false;
+}
 
-    /// Clear the maneuver's own state (it is left, or held by the body controller).
-    fn reset(&mut self) {}
+/// A commanded maneuver.
+pub enum CommandedManeuver {
+    GlobalPosition(GlobalPositionManeuver),
+    GlobalVelocity(GlobalVelocityManeuver),
+    LocalVelocity(LocalVelocityManeuver),
+    GlobalAcceleration(GlobalAccelerationManeuver),
+    LocalAcceleration(LocalAccelerationManeuver),
+    GlobalAccelerationOpenLoop(GlobalAccelerationOpenLoopManeuver),
+    LocalAccelerationOpenLoop(LocalAccelerationOpenLoopManeuver),
+    HeadingPivot(HeadingPivotManeuver),
+    PointPivot(PointPivotManeuver),
+    HeadingLine(HeadingLineManeuver),
+    PointLine(PointLineManeuver),
+}
+
+/// The running maneuver and the progression between the stop states and the commanded
+/// maneuvers (`select`). Starts in `Off`, the state before any command.
+#[derive(Default)]
+pub enum ActiveManeuver {
+    /// Motors off.
+    #[default]
+    Off,
+    /// Brake while commanded (emergency stop, halt).
+    HoldBrake(BrakeManeuver),
+    /// Brake until the wheels are at rest, then `Off`.
+    BrakeToRest(BrakeManeuver),
+    /// A commanded maneuver, with the caller's id of its mode.
+    Commanded(u8, CommandedManeuver),
+}
+
+impl ActiveManeuver {
+    /// Pick this tick's maneuver. Run once per tick, after the state estimate and before
+    /// `update`. The first rule that applies:
+    ///
+    /// 1. `off` (motors off commanded, or a hardware stop): `Off`.
+    /// 2. Braking to rest: continue until the wheels are at rest, then `Off`.
+    /// 3. `no_command` (none received yet, or timed out): `Off` stays `Off`, anything
+    ///    else brakes to rest.
+    /// 4. `brake` (emergency stop, halt): `HoldBrake`.
+    /// 5. The commanded maneuver, mode `mode`, built by `construct` when it starts (or the
+    ///    mode changes). It starts only when its vision requirement is met (`Off` waits
+    ///    in `Off`, a brake brakes to rest). While it runs, losing required vision or
+    ///    diverging from its trajectory brakes to rest.
+    ///
+    /// Entering a stop state resets the trajectory and output stage; switching between
+    /// commanded maneuvers keeps the trajectory (continuous handoff).
+    pub fn select(
+        &mut self,
+        ctx: &mut ControlContext,
+        off: bool,
+        brake: bool,
+        no_command: bool,
+        mode: u8,
+        requires_vision: bool,
+        construct: impl FnOnce() -> CommandedManeuver,
+    ) {
+        if off {
+            return self.enter(ctx, Self::Off);
+        }
+        if let Self::BrakeToRest(b) = self {
+            if b.at_rest(&ctx.params) {
+                self.enter(ctx, Self::Off);
+            }
+            return;
+        }
+        if no_command {
+            if !matches!(self, Self::Off) {
+                self.enter_brake_to_rest(ctx);
+            }
+            return;
+        }
+        if brake {
+            if !matches!(self, Self::HoldBrake(_)) {
+                let b = BrakeManeuver::new(&ctx.params);
+                self.enter(ctx, Self::HoldBrake(b));
+            }
+            return;
+        }
+        let vision_ok = !requires_vision || ctx.state_estimator.vision_active();
+        match self {
+            Self::Commanded(m, _) if *m == mode => {
+                if !vision_ok || tracking::diverged(ctx) {
+                    log_warn!("braking to rest: vision lost or tracking diverged");
+                    self.enter_brake_to_rest(ctx);
+                }
+            }
+            Self::Off if !vision_ok => {}
+            _ if !vision_ok => self.enter_brake_to_rest(ctx),
+            _ => self.enter(ctx, Self::Commanded(mode, construct())),
+        }
+    }
+
+    /// Brake to rest from any state (e.g. after a maneuver error), then `Off`.
+    pub fn enter_brake_to_rest(&mut self, ctx: &mut ControlContext) {
+        let b = BrakeManeuver::new(&ctx.params);
+        self.enter(ctx, Self::BrakeToRest(b));
+    }
+
+    fn enter(&mut self, ctx: &mut ControlContext, next: Self) {
+        if !matches!(next, Self::Commanded(..)) {
+            ctx.reset_trajectory();
+            ctx.reset_output();
+        }
+        *self = next;
+    }
+
+    /// Run the active maneuver. The commanded maneuver is run by `commanded`, which
+    /// passes it its command.
+    pub fn update(
+        &mut self,
+        ctx: &mut ControlContext,
+        commanded: impl FnOnce(
+            &mut CommandedManeuver,
+            &mut ControlContext,
+        ) -> Result<WheelOutput, ControlsError>,
+    ) -> Result<WheelOutput, ControlsError> {
+        match self {
+            Self::Off => Ok((MotorMode::Off, Vector4f::zeros(), Vector4f::zeros())),
+            Self::HoldBrake(b) | Self::BrakeToRest(b) => Ok(b.update(ctx)),
+            Self::Commanded(_, m) => commanded(m, ctx),
+        }
+    }
 }
 
 /// Length of a maneuver command key, see [`command_key`].
@@ -48,7 +187,7 @@ pub(crate) mod id {
     pub const POINT_LINE: f32 = 11.0;
 }
 
-/// Identity of a maneuver command for replan detection (`ControlContext::run_traj_track`):
+/// Identity of a maneuver command for replan detection (`tracking::track`):
 /// the maneuver id followed by the command values as given, zero padded. Two keys are
 /// equal when the maneuver and every value are equal.
 pub(crate) fn command_key(id: f32, values: &[f32]) -> [f32; COMMAND_KEY_LEN] {
@@ -151,5 +290,88 @@ pub(crate) fn build_linear_params(
         } else {
             d.colinear_start_thresh_linear
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MODE: u8 = 11;
+
+    fn velocity() -> CommandedManeuver {
+        CommandedManeuver::GlobalVelocity(GlobalVelocityManeuver::new())
+    }
+
+    /// One tick: select, then run the stop states (the commanded maneuver is not run).
+    fn tick(
+        active: &mut ActiveManeuver,
+        ctx: &mut ControlContext,
+        (off, brake, no_command, requires_vision): (bool, bool, bool, bool),
+    ) -> WheelOutput {
+        active.select(ctx, off, brake, no_command, MODE, requires_vision, velocity);
+        active
+            .update(ctx, |_, _| {
+                Ok((
+                    MotorMode::VelocityCurrent,
+                    Vector4f::zeros(),
+                    Vector4f::zeros(),
+                ))
+            })
+            .unwrap()
+    }
+
+    const RUN: (bool, bool, bool, bool) = (false, false, false, false);
+    const NO_COMMAND: (bool, bool, bool, bool) = (false, false, true, false);
+
+    #[test]
+    fn starts_off_and_stays_off_without_commands() {
+        let mut ctx = ControlContext::new(0.001);
+        let mut active = ActiveManeuver::default();
+        let (mode, _, _) = tick(&mut active, &mut ctx, NO_COMMAND);
+        assert_eq!(mode, MotorMode::Off);
+        assert!(matches!(active, ActiveManeuver::Off));
+    }
+
+    #[test]
+    fn vision_required_maneuver_waits_in_off() {
+        let mut ctx = ControlContext::new(0.001);
+        let mut active = ActiveManeuver::default();
+        tick(&mut active, &mut ctx, (false, false, false, true));
+        assert!(matches!(active, ActiveManeuver::Off));
+        tick(&mut active, &mut ctx, RUN);
+        assert!(matches!(active, ActiveManeuver::Commanded(MODE, _)));
+    }
+
+    #[test]
+    fn timeout_while_moving_brakes_to_rest_then_off() {
+        let mut ctx = ControlContext::new(0.001);
+        let mut active = ActiveManeuver::default();
+        tick(&mut active, &mut ctx, RUN);
+        ctx.estimate.wheel_vel = Vector4f::from_element(200.0);
+        let (mode, vel, current) = tick(&mut active, &mut ctx, NO_COMMAND);
+        assert!(matches!(active, ActiveManeuver::BrakeToRest(_)));
+        assert_eq!(mode, MotorMode::VelocityCurrent);
+        assert_eq!(vel, Vector4f::zeros());
+        assert!(current.iter().all(|c| *c < 0.0));
+        // Commands back mid-brake: the brake finishes first.
+        tick(&mut active, &mut ctx, RUN);
+        assert!(matches!(active, ActiveManeuver::BrakeToRest(_)));
+        ctx.estimate.wheel_vel = Vector4f::zeros();
+        tick(&mut active, &mut ctx, NO_COMMAND);
+        tick(&mut active, &mut ctx, NO_COMMAND);
+        assert!(matches!(active, ActiveManeuver::Off));
+    }
+
+    #[test]
+    fn hold_brake_until_released_then_off_overrides() {
+        let mut ctx = ControlContext::new(0.001);
+        let mut active = ActiveManeuver::default();
+        tick(&mut active, &mut ctx, (false, true, false, false));
+        assert!(matches!(active, ActiveManeuver::HoldBrake(_)));
+        tick(&mut active, &mut ctx, RUN);
+        assert!(matches!(active, ActiveManeuver::Commanded(MODE, _)));
+        tick(&mut active, &mut ctx, (true, false, false, false));
+        assert!(matches!(active, ActiveManeuver::Off));
     }
 }

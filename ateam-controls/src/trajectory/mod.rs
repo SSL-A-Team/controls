@@ -9,6 +9,11 @@ pub mod position;
 pub mod velocity;
 
 use crate::{Vector3f, Vector6f};
+use acceleration::AccelTrajectory;
+use line::LinearTrajectory;
+use pivot::PivotTrajectory;
+use position::BangBangTraj3D;
+use velocity::VelocityRamp;
 
 /// A self-contained trajectory that owns its time state.
 ///
@@ -25,4 +30,38 @@ pub trait Trajectory {
     /// - `state` is `[x, y, θ, ẋ, ẏ, θ̇]` at t = 0 (current time).
     /// - `accel` is `[ẍ, ÿ, θ̈]` commanded at t = 0.
     fn sample(&self) -> (Vector6f, Vector3f);
+}
+
+/// All trajectory types the controller can track.
+///
+/// Provides static dispatch over trajectory types that each implement the
+/// `Trajectory` trait directly (owning their own state).
+pub enum TrackedTrajectory {
+    BangBang(BangBangTraj3D),
+    Pivot(PivotTrajectory),
+    Linear(LinearTrajectory),
+    Accel(AccelTrajectory),
+    VelocityRamp(VelocityRamp),
+}
+
+impl Trajectory for TrackedTrajectory {
+    fn tick(&mut self, dt: f32) {
+        match self {
+            Self::BangBang(t) => t.tick(dt),
+            Self::Pivot(t) => t.tick(dt),
+            Self::Linear(t) => t.tick(dt),
+            Self::Accel(t) => t.tick(dt),
+            Self::VelocityRamp(t) => t.tick(dt),
+        }
+    }
+
+    fn sample(&self) -> (Vector6f, Vector3f) {
+        match self {
+            Self::BangBang(t) => t.sample(),
+            Self::Pivot(t) => t.sample(),
+            Self::Linear(t) => t.sample(),
+            Self::Accel(t) => t.sample(),
+            Self::VelocityRamp(t) => t.sample(),
+        }
+    }
 }

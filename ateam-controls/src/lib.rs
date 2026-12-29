@@ -1,6 +1,7 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 
 // Log macros: defmt with the `defmt` feature, otherwise discarded.
+#[allow(unused_macros)]
 macro_rules! log_trace {
     ($($t:tt)*) => {{
         #[cfg(feature = "defmt")]
@@ -32,7 +33,6 @@ pub mod controller;
 pub mod ctypes;
 pub mod defaults;
 pub mod maneuvers;
-pub mod pid;
 pub mod robot_model;
 pub mod state_estimation;
 pub mod trajectory;

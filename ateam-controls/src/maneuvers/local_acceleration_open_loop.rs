@@ -1,5 +1,7 @@
-use crate::controller::context::{ControlContext, ManeuverSetpoints, TrackedTrajectory};
+use crate::controller::context::ControlContext;
+use crate::controller::{WheelOutput, tracking};
 use crate::maneuvers::{Maneuver, command_key, id};
+use crate::trajectory::TrackedTrajectory;
 use crate::trajectory::acceleration::{AccelFrame, AccelTrajectory};
 use crate::{ControlsError, Vector3f};
 
@@ -19,15 +21,16 @@ impl LocalAccelerationOpenLoopManeuver {
         &mut self,
         ctx: &mut ControlContext,
         accel: Vector3f,
-    ) -> Result<ManeuverSetpoints, ControlsError> {
+    ) -> Result<WheelOutput, ControlsError> {
         let key = command_key(id::LOCAL_ACCELERATION_OPEN_LOOP, accel.as_slice());
-        ctx.run_traj_open_loop(&key, |seed| {
+        let setpoints = tracking::track_open_loop(ctx, &key, |seed| {
             Ok(TrackedTrajectory::Accel(AccelTrajectory::new(
                 seed,
                 accel,
                 AccelFrame::Body,
             )))
-        })
+        })?;
+        Ok(tracking::wheel_setpoints(ctx, setpoints))
     }
 }
 

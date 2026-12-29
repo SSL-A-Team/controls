@@ -1,5 +1,7 @@
-use crate::controller::context::{ControlContext, ManeuverSetpoints, TrackedTrajectory};
+use crate::controller::context::ControlContext;
+use crate::controller::{WheelOutput, tracking};
 use crate::maneuvers::{Maneuver, build_linear_params, command_key, id};
+use crate::trajectory::TrackedTrajectory;
 use crate::trajectory::line::LinearTrajectory;
 use crate::{ControlsError, Vector2f};
 
@@ -31,7 +33,7 @@ impl PointLineManeuver {
         max_accel_perp: f32,
         max_accel_angular: f32,
         colinear_start_thresh: f32,
-    ) -> Result<ManeuverSetpoints, ControlsError> {
+    ) -> Result<WheelOutput, ControlsError> {
         let key = command_key(
             id::POINT_LINE,
             &[
@@ -60,11 +62,11 @@ impl PointLineManeuver {
             max_accel_angular,
             colinear_start_thresh,
         );
-        params.max_vel_colinear = ctx.cap_linear_speed(params.max_vel_colinear);
-        params.max_vel_perp = ctx.cap_linear_speed(params.max_vel_perp);
-        let line_velocity = ctx.cap_linear_speed(line_velocity);
+        params.max_vel_colinear = tracking::cap_linear_speed(ctx, params.max_vel_colinear);
+        params.max_vel_perp = tracking::cap_linear_speed(ctx, params.max_vel_perp);
+        let line_velocity = tracking::cap_linear_speed(ctx, line_velocity);
 
-        ctx.run_traj_track(&key, params.max_accel_angular, |seed| {
+        let setpoints = tracking::track(ctx, &key, params.max_accel_angular, |seed| {
             let traj = LinearTrajectory::from_point(
                 seed,
                 target_x,
@@ -75,7 +77,8 @@ impl PointLineManeuver {
                 params,
             )?;
             Ok(TrackedTrajectory::Linear(traj))
-        })
+        })?;
+        Ok(tracking::wheel_setpoints(ctx, setpoints))
     }
 }
 

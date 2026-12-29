@@ -190,7 +190,7 @@ def main():
     want_ffa = np.zeros_like(au) if bp & sm.BYPASS["ACCEL_FF"] else model.ff_accel_part(au)
     # Friction direction comes from the tracking velocity without the angular rate
     # feedback (ManeuverSetpoints::body_vel_ref), rotation-compensated and clamped like
-    # vel_u (body_controller.rs).
+    # vel_u (controller/tracking.rs wheel_setpoints).
     vfric = vtrk.copy()
     vfric[:, 2] -= d["rate_fb_w"]
     vref = sm.clamp_vel(sm.rot_comp(vfric, est_w, bp))
