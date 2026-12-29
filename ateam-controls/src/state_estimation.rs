@@ -3,6 +3,7 @@ use core::f32::consts::PI;
 use libm::{cosf, fabsf, roundf, sinf};
 use nalgebra::{Rotation2, SMatrix, SVector};
 
+use crate::ControlsError;
 use crate::controller::DEFAULT_CONTROL_DT_US;
 use crate::trajectory::position::DEFAULT_MAX_VEL_LINEAR;
 
@@ -411,6 +412,41 @@ impl<const L: usize> BufferedEKF<L> {
 
     pub fn get_params(&self) -> BufferedEKFParams {
         self.params
+    }
+
+    /// Whether `params` are valid for a buffer of `L` frames: the delay is a whole
+    /// number (at least one) of control periods that fits the buffer, and the
+    /// correction coefficient is positive.
+    pub fn params_valid(params: &BufferedEKFParams) -> bool {
+        let delay_frames = params.ekf_delay_us.checked_div(params.dt_us).unwrap_or(0);
+        params.dt_us > 0
+            && params.ekf_delay_us.is_multiple_of(params.dt_us)
+            && delay_frames >= 1
+            && (delay_frames as usize) < L - 1
+            && params.corr_coef > 0.0
+    }
+
+    /// Apply new parameters in place. Noise covariances and the correction coefficient
+    /// take effect on the next tick. A changed delay or control period changes the buffer
+    /// layout: the buffer is re-seeded from the current estimate (position and velocity
+    /// are kept; their covariance restarts). Invalid parameters are rejected
+    /// (`InvalidInput`) and nothing changes.
+    pub fn set_params(&mut self, params: BufferedEKFParams) -> Result<(), ControlsError> {
+        if !Self::params_valid(&params) {
+            return Err(ControlsError::InvalidInput);
+        }
+        let relayout =
+            params.ekf_delay_us != self.params.ekf_delay_us || params.dt_us != self.params.dt_us;
+        // `init` takes the velocity in the robot frame.
+        let (pos, vel) = (self.get_pos(), self.get_vel_local());
+        self.params = params;
+        self.ekf_delay_frames = (params.ekf_delay_us / params.dt_us) as usize;
+        self.dt_s = params.dt_us as f32 * 1e-6;
+        self.corr_gain = params.dt_us as f32 / (params.ekf_delay_us as f32 * params.corr_coef);
+        if relayout {
+            self.init(pos, vel);
+        }
+        Ok(())
     }
 
     /// Get the measurement that was applied to the EKF at this instant
@@ -867,6 +903,15 @@ impl<const L: usize> VisionFilter<L> {
         self.params
     }
 
+    /// Apply new parameters in place; they take effect on the next tick. The current
+    /// acceptance radius is raised to a larger base radius right away (a smaller one
+    /// applies from the next accepted measurement). Seeding and lock are kept.
+    pub fn set_params(&mut self, params: VisionFilterParams) {
+        self.params = params;
+        self.dt_s = params.dt_us as f32 * 1e-6;
+        self.accept_radius_m = self.accept_radius_m.max(params.accept_radius_base_m);
+    }
+
     fn reset_buff(&mut self) {
         self.meas_skew_buff = [0; L];
         self.buff_idx = 0;
@@ -1032,7 +1077,6 @@ pub struct Odometer {
     pos: SVector<f32, 3>,
     dt_s: f32,
     active: bool,
-    encoder_standstill_w_radps: f32,
 }
 
 impl Odometer {
@@ -1043,7 +1087,6 @@ impl Odometer {
             pos: SVector::<f32, 3>::zeros(),
             dt_s,
             active: false,
-            encoder_standstill_w_radps: params.encoder_standstill_w_radps,
         }
     }
 
@@ -1066,7 +1109,7 @@ impl Odometer {
         gyro_w_radps: f32,
     ) {
         // Use gyro unless encoders indicate robot is at standstill
-        let w = if encoder_vel.z.abs() > self.encoder_standstill_w_radps {
+        let w = if encoder_vel.z.abs() > self.params.encoder_standstill_w_radps {
             gyro_w_radps
         } else {
             encoder_vel.z
@@ -1085,6 +1128,12 @@ impl Odometer {
 
     pub fn get_params(&self) -> OdometerParams {
         self.params
+    }
+
+    /// Apply new parameters in place; they take effect on the next tick.
+    pub fn set_params(&mut self, params: OdometerParams) {
+        self.params = params;
+        self.dt_s = params.dt_us as f32 * 1e-6;
     }
 }
 
@@ -1144,6 +1193,27 @@ impl<const L: usize, const K: usize> StateEstimator<L, K> {
             accel_bias: SVector::zeros(),
             imu_input: SVector::zeros(),
         }
+    }
+
+    /// Apply new EKF, vision filter and odometer parameters in place, without losing the
+    /// estimate or the vision lock (see the components' `set_params`). Rejected
+    /// (`InvalidInput`, nothing changes) if the EKF parameters are invalid or the EKF
+    /// delay does not cover the vision max age.
+    pub fn set_params(
+        &mut self,
+        ekf: BufferedEKFParams,
+        vision: VisionFilterParams,
+        odometer: OdometerParams,
+    ) -> Result<(), ControlsError> {
+        if !BufferedEKF::<L>::params_valid(&ekf)
+            || (ekf.ekf_delay_us as u64) < vision.max_age_acceptance_us
+        {
+            return Err(ControlsError::InvalidInput);
+        }
+        self.ekf.set_params(ekf)?;
+        self.vision_filter.set_params(vision);
+        self.odometer.set_params(odometer);
+        Ok(())
     }
 
     #[allow(clippy::result_unit_err)]
@@ -1275,6 +1345,28 @@ impl<const K: usize, const L: usize> Default for StateEstimator<K, L> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ekf_set_params_keeps_estimate_and_rejects_invalid() {
+        let mut ekf = BufferedEKF::<DEFAULT_EKF_BUFF_LEN>::new(
+            BufferedEKFParams::default(),
+            SVector::<f32, 3>::new(1.0, 2.0, 0.3),
+            SVector::<f32, 3>::new(0.5, 0.0, 0.0),
+        );
+        let (pos, vel) = (ekf.get_pos(), ekf.get_vel());
+        let mut p = ekf.get_params();
+        p.ekf_delay_us += 2 * p.dt_us;
+        p.corr_coef = 2.0;
+        ekf.set_params(p).unwrap();
+        assert_eq!(ekf.get_params().ekf_delay_us, p.ekf_delay_us);
+        assert!((ekf.get_pos() - pos).norm() < 1e-6);
+        assert!((ekf.get_vel() - vel).norm() < 1e-6);
+
+        let mut bad = p;
+        bad.ekf_delay_us += 1;
+        assert!(ekf.set_params(bad).is_err());
+        assert_eq!(ekf.get_params().ekf_delay_us, p.ekf_delay_us);
+    }
+
     use super::*;
 
     fn tick_ekf_n(ekf: &mut BufferedEKF<DEFAULT_EKF_BUFF_LEN>, n: usize, standstill: bool) {

@@ -10,8 +10,7 @@ use crate::maneuvers::brake::BrakeParams;
 use crate::maneuvers::position::PositionParams;
 use crate::robot_model::{RobotModel, RobotPhysicalParams};
 use crate::state_estimation::{
-    BufferedEKF, BufferedEKFParams, Odometer, OdometerParams, StateEstimator, VisionFilter,
-    VisionFilterParams,
+    BufferedEKFParams, OdometerParams, StateEstimator, VisionFilterParams,
 };
 use crate::state_estimation::{
     DEFAULT_EKF_BUFF_LEN, DEFAULT_VISION_BUFF_LEN, EKF_MEAS_LEN, EKF_STATE_LEN,
@@ -195,7 +194,9 @@ impl ControlContext {
     // -----------------------------------------------------------------------
     // Parameters. Each group has a getter and a setter taking the same values. A
     // setter validates the values and returns false (values unchanged) when they are
-    // invalid. Reset the controller after a write.
+    // invalid. Writes apply live, from the next tick, without resetting the controller:
+    // the estimate, vision lock, trajectory and output state are kept. Only a changed
+    // EKF delay re-seeds the EKF buffer (from the current estimate).
     // -----------------------------------------------------------------------
 
     /// [alpha (rad), beta (rad), wheel distance (m), wheel radius (m)]
@@ -289,7 +290,7 @@ impl ControlContext {
             v[2] * v[2],
             v[2] * v[2],
         ]));
-        self.rebuild_state_estimator(ekf, self.vision_params(), self.odometer_params())
+        self.set_estimator_params(ekf, self.vision_params(), self.odometer_params())
     }
 
     /// EKF measurement noise std [vision linear, vision angular, zero-velocity update].
@@ -313,7 +314,7 @@ impl ControlContext {
                 &SVector::<f32, EKF_MEAS_LEN>::from([v[0] * v[0], v[0] * v[0], v[1] * v[1]]),
             );
         ekf.zupt_var = v[2] * v[2];
-        self.rebuild_state_estimator(ekf, self.vision_params(), self.odometer_params())
+        self.set_estimator_params(ekf, self.vision_params(), self.odometer_params())
     }
 
     /// [EKF delay (s, whole control ticks), correction coefficient]
@@ -330,7 +331,7 @@ impl ControlContext {
         let ticks = libm::roundf(v[0] * 1e6 / ekf.dt_us as f32) as u32;
         ekf.ekf_delay_us = ticks * ekf.dt_us;
         ekf.corr_coef = v[1];
-        self.rebuild_state_estimator(ekf, self.vision_params(), self.odometer_params())
+        self.set_estimator_params(ekf, self.vision_params(), self.odometer_params())
     }
 
     /// [accelerometer low-pass cutoff (Hz), bias learning max gyro rate (rad/s),
@@ -373,7 +374,7 @@ impl ControlContext {
         vision.min_latency_us = us(v[0]);
         vision.max_age_acceptance_us = us(v[1]);
         vision.accept_radius_base_m = DEFAULT_MAX_VEL_LINEAR * v[1] + slack;
-        self.rebuild_state_estimator(
+        self.set_estimator_params(
             self.state_estimator.ekf.get_params(),
             vision,
             self.odometer_params(),
@@ -404,7 +405,7 @@ impl ControlContext {
             DEFAULT_MAX_VEL_LINEAR * vision.max_age_acceptance_us as f32 * 1e-6 + v[2];
         vision.accept_radius_rate_mps = v[3];
         vision.inactive_threshold_us = us(v[4]);
-        self.rebuild_state_estimator(
+        self.set_estimator_params(
             self.state_estimator.ekf.get_params(),
             vision,
             self.odometer_params(),
@@ -426,7 +427,7 @@ impl ControlContext {
         self.state_estimator.params.encoder_standstill_mps = v[0];
         let mut odometer = self.odometer_params();
         odometer.encoder_standstill_w_radps = v[1];
-        self.state_estimator.odometer = Odometer::new(odometer);
+        self.state_estimator.odometer.set_params(odometer);
         true
     }
 
@@ -447,6 +448,7 @@ impl ControlContext {
         }
         self.params.encoder_model.k = [v[0], v[1]];
         self.params.encoder_model.t = [v[2], v[3]];
+        self.output.enc_model.set_params(self.params.encoder_model);
         true
     }
 
@@ -619,35 +621,23 @@ impl ControlContext {
         self.state_estimator.odometer.get_params()
     }
 
-    /// Replace the state estimator with one built from these parameters if they are
-    /// consistent (the EKF delay is a whole number of ticks, fits the buffer and covers
-    /// the vision max age). Returns false (estimator unchanged) otherwise.
-    fn rebuild_state_estimator(
+    /// Apply estimator parameters in place (see `StateEstimator::set_params`): the
+    /// estimate and the vision lock are kept. Returns false (unchanged) if they are
+    /// inconsistent.
+    fn set_estimator_params(
         &mut self,
         ekf: BufferedEKFParams,
         vision: VisionFilterParams,
         odometer: OdometerParams,
     ) -> bool {
-        let delay_ticks = ekf.ekf_delay_us.checked_div(ekf.dt_us).unwrap_or(0);
-        let valid = ekf.dt_us > 0
-            && ekf.ekf_delay_us.is_multiple_of(ekf.dt_us)
-            && delay_ticks >= 1
-            && (delay_ticks as usize) < DEFAULT_EKF_BUFF_LEN - 1
-            && ekf.corr_coef > 0.0
-            && ekf.ekf_delay_us as u64 >= vision.max_age_acceptance_us;
-        if !valid {
+        let ok = self
+            .state_estimator
+            .set_params(ekf, vision, odometer)
+            .is_ok();
+        if !ok {
             log_warn!("rejected an inconsistent state estimator configuration");
-            return false;
         }
-        let estimator_params = self.state_estimator.params;
-        let mut state_estimator = StateEstimator::new(
-            BufferedEKF::new(ekf, SVector::<f32, 3>::zeros(), SVector::<f32, 3>::zeros()),
-            VisionFilter::new(vision),
-            Odometer::new(odometer),
-        );
-        state_estimator.params = estimator_params;
-        self.state_estimator = state_estimator;
-        true
+        ok
     }
 }
 

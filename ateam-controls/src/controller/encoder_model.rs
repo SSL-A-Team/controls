@@ -13,7 +13,7 @@ pub const ENC_MODEL_K: [f32; 2] = [1.0, 0.95];
 pub const ENC_MODEL_T: [f32; 2] = [0.05, 0.095];
 
 /// Encoder model parameters, per local axis [x, y].
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EncoderModelParams {
     /// Gain.
     pub k: [f32; 2],
@@ -50,6 +50,12 @@ impl EncoderModel {
             dt,
             state: [0.0; 2],
         }
+    }
+
+    /// Apply new parameters, keeping the modeled velocity.
+    pub fn set_params(&mut self, params: EncoderModelParams) {
+        self.k = params.k;
+        self.t = params.t;
     }
 
     pub fn reset(&mut self) {

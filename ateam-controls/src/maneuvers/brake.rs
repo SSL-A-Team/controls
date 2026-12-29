@@ -19,7 +19,7 @@ pub const BRAKE_REST_WHEEL_VEL: f32 = 50.0;
 pub const BRAKE_REST_TICKS: u32 = 1;
 
 /// Active brake parameters.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BrakeParams {
     /// Braking current per wheel speed (A/(rad/s)).
     pub kp: f32,
@@ -53,11 +53,21 @@ impl Default for BrakeParams {
 /// quantization noise near rest. Also counts the ticks the wheels have been at rest.
 pub struct BrakeManeuver {
     pid: PidController<4>,
+    /// Parameters the controller was built with (rebuilt when they change).
+    params: BrakeParams,
     rest_ticks: u32,
 }
 
 impl BrakeManeuver {
     pub fn new(params: &BrakeParams) -> Self {
+        Self {
+            pid: Self::pid(params),
+            params: *params,
+            rest_ticks: 0,
+        }
+    }
+
+    fn pid(params: &BrakeParams) -> PidController<4> {
         let kp = params.kp;
         // Gain rows: [Kp, Ki, Kd, Ki_err_min, Ki_err_max]
         let gains = SMatrix::<f32, 4, 5>::from_row_slice(&[
@@ -71,10 +81,15 @@ impl BrakeManeuver {
             Vector4f::from_element(-max),
             Vector4f::from_element(max),
         )));
-        Self { pid, rest_ticks: 0 }
+        pid
     }
 
     pub fn update(&mut self, ctx: &mut ControlContext) -> WheelSetpoints {
+        // Gain changes apply while braking (the P controller has no state to keep).
+        if ctx.params.brake != self.params {
+            self.params = ctx.params.brake;
+            self.pid = Self::pid(&self.params);
+        }
         let wheel_vel = ctx.estimate.wheel_vel;
         let at_rest = wheel_vel
             .iter()
