@@ -1,5 +1,5 @@
 """Per-robot: linear output efficiency and Coulomb friction
-(DEFAULT_PHYS_EFFICIENCY_XY, DEFAULT_PHYS_COULOMB_XY in ateam-controls/src/defaults.rs).
+(DEFAULT_PHYS_EFFICIENCY_XY, DEFAULT_PHYS_COULOMB_XY).
 
 1. Fit: records forward, sideways and diagonal position moves, then least-squares fits
        m * a_local = eff * F_motor_local - k(dir) * coulomb * dir
@@ -23,20 +23,19 @@ from __future__ import annotations
 import argparse
 import math
 import os
-import re
 import sys
 
 import numpy as np
 from scipy.signal import savgol_filter
 
 sys.path.insert(0, os.path.dirname(__file__))
-from common import CONTROLS_ROOT, M, R, add_common_args, load, move, record_during, set_friction, validate, wheels  # noqa: E402
+from common import M, R, add_common_args, firmware_constant, load, move, record_during, set_friction, validate, wheels  # noqa: E402
 
 KT = 0.0335  # motor torque constant (N m / A), DF45M024053-A2
 
 
 def direction_factor(dx, dy):
-    """Firmware RobotModel::friction_direction_factor: roller speed along (dx, dy),
+    """Firmware friction direction factor: roller speed along (dx, dy),
     normalized to 1 for sideways (local y) motion."""
     D = M[:2].T  # wheel drive directions
     roller = lambda x, y: np.abs(x * D[:, 1] - y * D[:, 0]).sum()
@@ -73,20 +72,13 @@ def fit(t, g, mass):
     return eff, coulomb, resid, len(sel)
 
 
-# defaults.rs constants (DEFAULT_PHYS_*) in candidate order: FRICTION_MODEL then EFFICIENCY
+# DEFAULT_PHYS_* constants in candidate order: FRICTION_MODEL then EFFICIENCY
 FRICTION_CONSTANTS = ("COULOMB_XY", "COULOMB_W", "VISCOUS_XY", "VISCOUS_W", "EFFICIENCY_XY", "EFFICIENCY_W")
 
 
 def current_friction_model():
-    """Compiled friction and efficiency defaults from defaults.rs (candidate order)."""
-    src = (CONTROLS_ROOT / "ateam-controls/src/defaults.rs").read_text()
-    vals = []
-    for n in FRICTION_CONSTANTS:
-        m = re.search(rf"DEFAULT_PHYS_{n}: f32 = ([0-9.]+);", src)
-        if not m:
-            raise SystemExit(f"DEFAULT_PHYS_{n} is not a plain number in defaults.rs")
-        vals.append(float(m.group(1)))
-    return vals
+    """Compiled friction and efficiency defaults (candidate order)."""
+    return [firmware_constant(f"DEFAULT_PHYS_{n}") for n in FRICTION_CONSTANTS]
 
 
 def main():

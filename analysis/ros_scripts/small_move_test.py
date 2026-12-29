@@ -42,8 +42,8 @@ class SafetyLimits:
     ang_speed = 4.0        # rad/s, gyro
     wheel_current = 6.8    # A, motor current setpoint (wheel firmware clamps at 6.65 A)
     wheel_speed = 60.0     # rad/s, encoder
-    telem_stale_s = 0.8    # robot radio TX stalls ~0.5 s every 1-2 min; firmware stops itself at 0.5 s without commands
-    vision_stale_s = 0.8   # from telemetry vision_update, so it sees the same radio stalls; firmware holds at 0.5 s
+    telem_stale_s = 0.8    # robot radio TX stalls ~0.5 s every 1-2 min; firmware brakes to rest, then motors off, after 0.5 s without commands
+    vision_stale_s = 0.8   # from telemetry vision_update, so it sees the same radio stalls; firmware brakes to rest, then motors off, at 0.5 s
 
 
 class SmallMoveTest(Node):

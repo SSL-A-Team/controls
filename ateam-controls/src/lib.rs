@@ -1,10 +1,37 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 
-pub mod bangbang_trajectory;
+// Log macros: defmt with the `defmt` feature, otherwise discarded.
+#[allow(unused_macros)]
+macro_rules! log_trace {
+    ($($t:tt)*) => {{
+        #[cfg(feature = "defmt")]
+        defmt::trace!($($t)*);
+    }};
+}
+#[allow(unused_macros)]
+macro_rules! log_info {
+    ($($t:tt)*) => {{
+        #[cfg(feature = "defmt")]
+        defmt::info!($($t)*);
+    }};
+}
+macro_rules! log_warn {
+    ($($t:tt)*) => {{
+        #[cfg(feature = "defmt")]
+        defmt::warn!($($t)*);
+    }};
+}
+#[allow(unused_macros)]
+macro_rules! log_error {
+    ($($t:tt)*) => {{
+        #[cfg(feature = "defmt")]
+        defmt::error!($($t)*);
+    }};
+}
+
+pub mod controller;
 pub mod ctypes;
-pub mod defaults;
-pub mod linear_trajectory;
-pub mod pivot_trajectory;
+pub mod maneuver;
 pub mod robot_model;
 pub mod state_estimation;
 pub mod trajectory;

@@ -1,12 +1,9 @@
-"""Python mirror of the body controller stages (control-board/src/motion), used by the
-offline stage checkers (hf_stage_check.py, telem_stage_check.py).
+"""Python mirror of the body controller stages, used by the offline stage checkers.
 
-Stage numbers follow the controls test plan (analysis/test_plan/README.md):
 S4 error + anti-jitter scale, S5 feedback, S6 tracking output, S7 rotation
 compensation, S8 feed-forward, S9 kinematics, S10 slope limit, S11 encoder model.
 
-Keep the constants in sync with ateam-controls/src/defaults.rs and
-control-board/src/motion/params/controller_params.rs.
+Keep the constants in sync with the firmware defaults of the same name.
 """
 
 from __future__ import annotations
@@ -17,10 +14,9 @@ import numpy as np
 
 DT = 1e-3
 
-# controller_params.rs
-REF_PEAK_A, PEAK_A = 9.5, 7.0
-WHEEL_FF_CURRENT_LIMIT_A = 9.0 / REF_PEAK_A * PEAK_A
-SLOPE_LIMIT_A_PER_TICK = 500.0 * PEAK_A / REF_PEAK_A * DT
+PEAK_A = 7.0
+WHEEL_FF_CURRENT_LIMIT_A = 6.63
+SLOPE_LIMIT_A_PER_TICK = 368.0 * DT
 WHEEL_TOTAL_CURRENT_LIMIT_A = 0.95 * PEAK_A
 ENC_MODEL_K = (1.0, 0.95)
 ENC_MODEL_T = (0.05, 0.095)
@@ -32,15 +28,15 @@ BODY_VEL_CLAMP = (10.0, 5.0 * 2 * np.pi)
 FRICTION_XY_MIN_SPEED = 0.01
 FRICTION_W_MIN_SPEED = 0.01
 
-# Stage bypass mask bits (control_context.rs stage_bypass, `stage-test` firmware,
-# radio parameter DEBUG_CONTROL_STAGE_BYPASS_BIT_MASK).
+# Stage bypass mask bits (`stage-test` firmware, radio parameter
+# DEBUG_CONTROL_STAGE_BYPASS_BIT_MASK).
 BYPASS = {"ENC_MODEL": 1, "ACCEL_FF": 2, "FRICTION_FF": 4, "ROT_COMP": 8,
           "XY_FB": 16, "W_FB": 32, "ANTI_JITTER": 64, "SLOPE_LIMIT": 128}
 
 
 @dataclass
 class Phys:
-    """RobotPhysicalParams defaults (ateam-controls/src/defaults.rs)."""
+    """Default physical parameters."""
     alpha: float = np.pi / 6
     beta: float = np.pi / 4
     l: float = 0.0814
@@ -80,7 +76,7 @@ class Model:
         return np.abs(d[0] * dirs[1] - d[1] * dirs[0]).sum()
 
     def friction_force(self, v: np.ndarray) -> np.ndarray:
-        """friction_comp_force for (N, 3) local velocities."""
+        """Friction compensation force for (N, 3) local velocities."""
         p = self.p
         out = np.zeros_like(v)
         speed = np.hypot(v[:, 0], v[:, 1])
@@ -126,7 +122,7 @@ def anti_jitter(err_abs, thresh):
 
 
 def tracking(ref_pos, ref_vel, ref_acc, est_xy, est_th, est_w, fb_xy=POS_FB_XY, fb_w=POS_FB_W, bypass=0):
-    """calc_tracking_setpoints for arrays: returns dict of S4-S6 outputs (robot frame)."""
+    """Tracking law for arrays: returns dict of S4-S6 outputs (robot frame)."""
     k_xy, max_xy, aj_xy = fb_xy
     k_w, max_w, aj_w, kv_w = fb_w
     if bypass & BYPASS["XY_FB"]:
@@ -157,7 +153,7 @@ def tracking(ref_pos, ref_vel, ref_acc, est_xy, est_th, est_w, fb_xy=POS_FB_XY, 
 
 
 def rot_comp(v, est_w, bypass=0):
-    """S7 rotation compensation + body velocity clamp (stop-state limit not modeled)."""
+    """S7 rotation compensation + body velocity clamp (linear speed limit not modeled)."""
     out = v.copy()
     if not bypass & BYPASS["ROT_COMP"]:
         out[:, :2] = rot_apply(-est_w * DT * 0.5, v[:, :2])
@@ -192,7 +188,7 @@ def _enc_coeffs(k, t_eff):
 
 
 class EncoderModel:
-    """encoder_model.rs, per local axis x, y."""
+    """Wheel velocity response model, per local axis x, y."""
 
     def __init__(self, k=ENC_MODEL_K, t=ENC_MODEL_T, state=(0.0, 0.0)):
         self.k, self.t, self.state = k, t, np.array(state, float)

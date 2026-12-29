@@ -36,7 +36,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(__file__))
 from common import add_common_args, load, record_during, test_cmd  # noqa: E402
-from vision_latency import firmware_default, fit_shift  # noqa: E402
+from vision_latency import firmware_default_ms, fit_shift  # noqa: E402
 
 
 def record_host_leg(stop, rows):
@@ -70,8 +70,8 @@ def verdict(ok):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     add_common_args(ap)
-    ap.add_argument("--min-latency-ms", type=float, default=firmware_default("DEFAULT_VISION_MIN_LATENCY_US"))
-    ap.add_argument("--max-age-ms", type=float, default=firmware_default("DEFAULT_VISION_MAX_AGE_ACCEPTANCE_US"))
+    ap.add_argument("--min-latency-ms", type=float, default=firmware_default_ms("DEFAULT_VISION_MIN_LATENCY_US"))
+    ap.add_argument("--max-age-ms", type=float, default=firmware_default_ms("DEFAULT_VISION_MAX_AGE_ACCEPTANCE_US"))
     ap.add_argument("--no-run", action="store_true", help="analyze an existing --out recording")
     ap.add_argument("--rotate", action="store_true", help="with --no-run: the recording has a rotation (test C)")
     ap.add_argument("--w", type=float, default=2.0, help="rotation rate for test C (rad/s)")

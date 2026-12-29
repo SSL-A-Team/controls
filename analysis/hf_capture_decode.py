@@ -1,12 +1,10 @@
 """Decode and analyze HFCAP rows (1 kHz control-loop capture) from a defmt RTT log.
 
 Firmware: build control-board with `--features hf-capture` (actuator signal set) or
-`--features hf-capture-stages` (controller stage set), see src/tasks/hf_capture.rs.
+`--features hf-capture-stages` (controller stage set).
 The set is taken from the `HFCAP_SET <name>` line (or the row length).
 
     python analysis/hf_capture_decode.py /tmp/radiodbg/rtt.log [--out cap.npz] [--plot]
-
-The stage set is checked stage by stage with analysis/hf_stage_check.py.
 """
 
 from __future__ import annotations

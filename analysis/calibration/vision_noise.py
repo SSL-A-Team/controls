@@ -11,8 +11,7 @@
    which hurts with noisy multi-camera vision.
 
 Run vision_latency.py first: with a wrong latency, small R makes the estimate worse.
-Result -> DEFAULT_EKF_VISION_VAR_M / DEFAULT_EKF_VISION_VAR_RAD (std squared) in
-ateam-controls/src/defaults.rs.
+Result -> DEFAULT_EKF_VISION_VAR_M / DEFAULT_EKF_VISION_VAR_RAD (std squared).
 
     python analysis/calibration/vision_noise.py --home=0,0,3.14 --heading-ref 3.14 \
         --r-values 0.05,0.1 0.01,0.01 0.003,0.005
@@ -28,7 +27,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(__file__))
 from common import EKF_MEASUREMENT_STD, add_common_args, get_param, load, move, record_during, set_param  # noqa: E402
-from vision_latency import firmware_default  # noqa: E402
+from vision_latency import firmware_default_ms  # noqa: E402
 
 
 def estimate_error(t, g, ekf_delay_s):
@@ -51,7 +50,7 @@ def estimate_error(t, g, ekf_delay_s):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     add_common_args(ap)
-    ap.add_argument("--ekf-delay-ms", type=float, default=firmware_default("DEFAULT_VISION_MAX_AGE_ACCEPTANCE_US"))
+    ap.add_argument("--ekf-delay-ms", type=float, default=firmware_default_ms("DEFAULT_VISION_MAX_AGE_ACCEPTANCE_US"))
     ap.add_argument("--rest", type=float, default=10.0, help="seconds of rest recording")
     ap.add_argument("--r-values", nargs="*", default=[],
                     help="R std pairs 'lin_m,ang_rad' to compare (sets EKF_MEASUREMENT_STD for each)")
