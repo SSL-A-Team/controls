@@ -37,7 +37,7 @@ pub enum LinearHeadingMode {
 /// the line), perpendicular (toward the line), and angular (heading) — each have
 /// independent velocity and acceleration limits.
 #[repr(C)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LinearParams {
     /// Maximum velocity along the line (m/s).
     pub max_vel_colinear: f32,

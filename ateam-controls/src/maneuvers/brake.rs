@@ -1,7 +1,7 @@
 use crate::Vector4f;
 use crate::controller::context::ControlContext;
 use crate::controller::pid::PidController;
-use crate::controller::{MotorMode, WheelOutput};
+use crate::controller::{MotorMode, WheelSetpoints};
 use libm::fabsf;
 use nalgebra::SMatrix;
 
@@ -74,7 +74,7 @@ impl BrakeManeuver {
         Self { pid, rest_ticks: 0 }
     }
 
-    pub fn update(&mut self, ctx: &mut ControlContext) -> WheelOutput {
+    pub fn update(&mut self, ctx: &mut ControlContext) -> WheelSetpoints {
         let wheel_vel = ctx.estimate.wheel_vel;
         let at_rest = wheel_vel
             .iter()
@@ -85,7 +85,11 @@ impl BrakeManeuver {
             0
         };
         let current = self.pid.calculate(&Vector4f::zeros(), &wheel_vel, ctx.dt);
-        (MotorMode::VelocityCurrent, Vector4f::zeros(), current)
+        WheelSetpoints {
+            mode: MotorMode::VelocityCurrent,
+            vel: Vector4f::zeros(),
+            current,
+        }
     }
 
     /// The wheels have stayed below `rest_wheel_vel_radps` for `rest_ticks` ticks.

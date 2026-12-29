@@ -5,8 +5,7 @@
 //! (`cap_linear_speed`) and again in `wheel_setpoints`.
 
 use crate::controller::context::{ControlContext, stage_bypass};
-use crate::controller::{MotorMode, WheelOutput};
-use crate::maneuvers::COMMAND_KEY_LEN;
+use crate::controller::{MotorMode, WheelSetpoints};
 use crate::state_estimation::IMU_GYRO_MAX_RAD_S;
 use crate::trajectory::velocity::{VelocityFrame, VelocityRamp};
 use crate::trajectory::{TrackedTrajectory, Trajectory};
@@ -139,7 +138,7 @@ pub fn cap_linear_speed(ctx: &ControlContext, v: f32) -> f32 {
 /// # Replan decision
 /// A new trajectory is produced by calling `make_traj(seed)` when:
 /// - there is no existing trajectory, OR
-/// - `key` differs from the last planned command, OR
+/// - `replan` (the maneuver's command changed), OR
 /// - with vision, the previous reference's XY position is further than POS_FB_XY
 ///   MAX / K from the estimate (the trajectory restarts from the estimate rather than
 ///   being chased with saturated feedback).
@@ -157,7 +156,7 @@ pub fn cap_linear_speed(ctx: &ControlContext, v: f32) -> f32 {
 /// the previous tick's reference angular velocity, clamped to `max_accel_angular`.
 pub fn track<F>(
     ctx: &mut ControlContext,
-    key: &[f32; COMMAND_KEY_LEN],
+    replan: bool,
     max_accel_angular: f32,
     make_traj: F,
 ) -> Result<BodySetpoints, ControlsError>
@@ -167,7 +166,7 @@ where
     restart_if_xy_error_large(ctx);
     let fresh = ctx.tracking.trajectory.is_none();
     let seed_from_traj = !ctx.tracking.open_loop;
-    plan_if_needed(ctx, key, seed_from_traj, make_traj)?;
+    plan_if_needed(ctx, replan, seed_from_traj, make_traj)?;
     ctx.tracking.open_loop = false;
 
     let dt = ctx.dt;
@@ -203,13 +202,13 @@ where
 /// commands follow the robot's estimated frame.
 pub fn track_open_loop<F>(
     ctx: &mut ControlContext,
-    key: &[f32; COMMAND_KEY_LEN],
+    replan: bool,
     make_traj: F,
 ) -> Result<BodySetpoints, ControlsError>
 where
     F: FnOnce(Vector6f) -> Result<TrackedTrajectory, ControlsError>,
 {
-    let (traj_state, traj_accel) = advance_open_loop(ctx, key, make_traj)?;
+    let (traj_state, traj_accel) = advance_open_loop(ctx, replan, make_traj)?;
     set_reference(ctx, &traj_state);
     ctx.tracking.debug.ref_state = traj_state;
     ctx.tracking.debug.ref_accel = traj_accel;
@@ -231,7 +230,7 @@ where
 /// further than POS_FB_XY MAX / K from the estimate.
 pub fn track_velocity(
     ctx: &mut ControlContext,
-    key: &[f32; COMMAND_KEY_LEN],
+    replan: bool,
     frame: VelocityFrame,
     target: Vector3f,
     max_vel_linear: f32,
@@ -261,7 +260,7 @@ pub fn track_velocity(
             dt,
         )))
     };
-    let (traj_state, traj_accel) = advance_open_loop(ctx, key, make)?;
+    let (traj_state, traj_accel) = advance_open_loop(ctx, replan, make)?;
 
     let accel_w = reference_accel_w(ctx, traj_state[5], max_accel_angular);
     set_reference(ctx, &traj_state);
@@ -297,7 +296,7 @@ pub fn track_velocity(
 /// acceleration and friction feed-forward through the robot model (divided by the
 /// output efficiency), encoder model pre-compensation of the XY velocity, wheel current
 /// slope limit and per-wheel feed-forward current clamp.
-pub fn wheel_setpoints(ctx: &mut ControlContext, setpoints: BodySetpoints) -> WheelOutput {
+pub fn wheel_setpoints(ctx: &mut ControlContext, setpoints: BodySetpoints) -> WheelSetpoints {
     let params = ctx.params;
     let BodySetpoints {
         mut vel,
@@ -408,7 +407,11 @@ pub fn wheel_setpoints(ctx: &mut ControlContext, setpoints: BodySetpoints) -> Wh
     dbg.wheel_vel_kinematic = robot_model.transform_vel2wheel_local() * vel;
     dbg.wheel_current_target = target_currents;
 
-    (MotorMode::VelocityCurrent, wheel_vel, wheel_current)
+    WheelSetpoints {
+        mode: MotorMode::VelocityCurrent,
+        vel: wheel_vel,
+        current: wheel_current,
+    }
 }
 
 /// Whether the closed-loop trajectory has diverged from the estimate (e.g. a collision
@@ -438,13 +441,13 @@ pub fn diverged(ctx: &ControlContext) -> bool {
 /// trajectory open loop, sample it and advance it by `dt`. Returns the global sample.
 fn advance_open_loop<F>(
     ctx: &mut ControlContext,
-    key: &[f32; COMMAND_KEY_LEN],
+    replan: bool,
     make_traj: F,
 ) -> Result<(Vector6f, Vector3f), ControlsError>
 where
     F: FnOnce(Vector6f) -> Result<TrackedTrajectory, ControlsError>,
 {
-    plan_if_needed(ctx, key, true, make_traj)?;
+    plan_if_needed(ctx, replan, true, make_traj)?;
     ctx.tracking.open_loop = true;
     ctx.tracking.next_ref_accel_xy = None;
 
@@ -500,12 +503,12 @@ fn set_reference(ctx: &mut ControlContext, traj_state: &Vector6f) {
     ctx.tracking.last_ref_vel_w = Some(traj_state[5]);
 }
 
-/// Replan when there is no trajectory or `key` changed. The seed is the current
+/// Replan when there is no trajectory or `replan`. The seed is the current
 /// trajectory state when `seed_from_traj` and a trajectory exists, otherwise the state
 /// estimate.
 fn plan_if_needed<F>(
     ctx: &mut ControlContext,
-    key: &[f32; COMMAND_KEY_LEN],
+    replan: bool,
     seed_from_traj: bool,
     make_traj: F,
 ) -> Result<(), ControlsError>
@@ -513,7 +516,7 @@ where
     F: FnOnce(Vector6f) -> Result<TrackedTrajectory, ControlsError>,
 {
     let t = &mut ctx.tracking;
-    if t.trajectory.is_none() || t.prev_cmd.as_ref() != Some(key) {
+    if t.trajectory.is_none() || replan {
         let seed = match t.trajectory.as_ref() {
             Some(traj) if seed_from_traj => traj.sample().0,
             _ => ctx.estimate.state,
@@ -522,12 +525,10 @@ where
             Ok(new_traj) => t.trajectory = Some(new_traj),
             Err(e) => {
                 t.trajectory = None;
-                t.prev_cmd = None;
                 return Err(e);
             }
         }
     }
-    t.prev_cmd = Some(*key);
     Ok(())
 }
 

@@ -47,7 +47,7 @@ impl PivotDirection {
 
 /// Parameters for a pivot trajectory.
 #[repr(C)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PivotParams {
     /// Maximum angular velocity of the orbit (rad/s).
     pub max_vel_angular: f32,

@@ -4,10 +4,10 @@
 
 use crate::controller::encoder_model::{EncoderModel, EncoderModelParams};
 use crate::controller::tracking::{TrackingDebug, TrackingParams};
-use crate::controller::{MotorMode, OutputDebug};
+use crate::controller::{OutputDebug, WheelSetpoints};
+use crate::maneuvers::ManeuverParams;
 use crate::maneuvers::brake::BrakeParams;
-use crate::maneuvers::global_position::GlobalPositionParams;
-use crate::maneuvers::{COMMAND_KEY_LEN, ManeuverParams};
+use crate::maneuvers::position::PositionParams;
 use crate::robot_model::{RobotModel, RobotPhysicalParams};
 use crate::state_estimation::{
     BufferedEKF, BufferedEKFParams, Odometer, OdometerParams, StateEstimator, VisionFilter,
@@ -54,8 +54,6 @@ pub struct StateEstimate {
 pub struct TrackingState {
     /// Active trajectory. t=0 is always "now" (advanced every tracked tick).
     pub trajectory: Option<TrackedTrajectory>,
-    /// Key of the last command a trajectory was planned for (see `maneuvers::command_key`).
-    pub prev_cmd: Option<[f32; COMMAND_KEY_LEN]>,
     /// The trajectory is driven open loop: its state is not corrected toward the estimate,
     /// so it is excluded from divergence detection and not used to seed closed-loop tracking.
     pub open_loop: bool,
@@ -87,10 +85,8 @@ pub struct OutputState {
     pub vel_clamped: bool,
     /// A feed-forward wheel current was clamped this tick.
     pub ff_clamped: bool,
-    /// Motor mode and wheel setpoints of the tick (velocity rad/s, current A).
-    pub mode: MotorMode,
-    pub wheel_vel: Vector4f,
-    pub wheel_current: Vector4f,
+    /// Wheel setpoints of the tick.
+    pub setpoints: WheelSetpoints,
     /// Stage values of the current tick (test instrumentation).
     pub debug: OutputDebug,
 }
@@ -102,7 +98,7 @@ pub struct ControlParams {
     pub tracking: TrackingParams,
     pub encoder_model: EncoderModelParams,
     pub brake: BrakeParams,
-    pub global_position: GlobalPositionParams,
+    pub position: PositionParams,
     pub maneuver: ManeuverParams,
     /// IMU X/Y acceleration low-pass cutoff (Hz), applied by the IMU driver.
     pub imu_accel_lpf_cutoff_hz: f32,
@@ -114,7 +110,7 @@ impl Default for ControlParams {
             tracking: TrackingParams::default(),
             encoder_model: EncoderModelParams::default(),
             brake: BrakeParams::default(),
-            global_position: GlobalPositionParams::default(),
+            position: PositionParams::default(),
             maneuver: ManeuverParams::default(),
             imu_accel_lpf_cutoff_hz: IMU_ACCEL_LPF_CUTOFF_HZ,
         }
@@ -155,9 +151,7 @@ impl ControlContext {
                 accel_u_local: Vector3f::zeros(),
                 vel_clamped: false,
                 ff_clamped: false,
-                mode: MotorMode::Off,
-                wheel_vel: Vector4f::zeros(),
-                wheel_current: Vector4f::zeros(),
+                setpoints: WheelSetpoints::OFF,
                 debug: OutputDebug::default(),
             },
             stage_bypass: 0,
@@ -488,24 +482,24 @@ impl ControlContext {
 
     /// Centripetal acceleration limit for position moves (m/s^2).
     pub fn max_centripetal_acc(&self) -> f32 {
-        self.params.global_position.max_centripetal_acc
+        self.params.position.max_centripetal_acc
     }
 
     pub fn set_max_centripetal_acc(&mut self, v: f32) -> bool {
         positive(&[v]) && {
-            self.params.global_position.max_centripetal_acc = v;
+            self.params.position.max_centripetal_acc = v;
             true
         }
     }
 
     /// Bang-bang X/Y time sync angle precision (rad).
     pub fn traj_xy_sync(&self) -> f32 {
-        self.params.global_position.xy_sync_angle_precision
+        self.params.position.xy_sync_angle_precision
     }
 
     pub fn set_traj_xy_sync(&mut self, v: f32) -> bool {
         non_negative(&[v]) && {
-            self.params.global_position.xy_sync_angle_precision = v;
+            self.params.position.xy_sync_angle_precision = v;
             true
         }
     }
@@ -513,8 +507,8 @@ impl ControlContext {
     /// Heading target filter [time constant (s), jump that bypasses it (rad)].
     pub fn heading_target_filter(&self) -> [f32; 2] {
         [
-            self.params.global_position.heading_target_tau_s,
-            self.params.global_position.heading_target_jump_rad,
+            self.params.position.heading_target_tau_s,
+            self.params.position.heading_target_jump_rad,
         ]
     }
 
@@ -522,8 +516,8 @@ impl ControlContext {
         if !positive(&v[0..1]) || !non_negative(&v[1..2]) {
             return false;
         }
-        self.params.global_position.heading_target_tau_s = v[0];
-        self.params.global_position.heading_target_jump_rad = v[1];
+        self.params.position.heading_target_tau_s = v[0];
+        self.params.position.heading_target_jump_rad = v[1];
         true
     }
 

@@ -1,6 +1,5 @@
 use crate::controller::context::ControlContext;
-use crate::controller::{WheelOutput, tracking};
-use crate::maneuvers::{Maneuver, command_key, id, or_default};
+use crate::controller::{WheelSetpoints, tracking};
 use crate::trajectory::TrackedTrajectory;
 use crate::trajectory::position::{
     BangBangTraj3D, DEFAULT_XY_TRAJ_SYNC_ANGLE_PRECISION, TrajectoryParams,
@@ -18,9 +17,9 @@ pub const MAX_CENTRIPETAL_ACC: f32 = 2.94;
 pub const HEADING_TARGET_TAU_S: f32 = 0.1;
 pub const HEADING_TARGET_JUMP_RAD: f32 = 0.05;
 
-/// Global position maneuver parameters.
+/// Position maneuver parameters.
 #[derive(Clone, Copy, Debug)]
-pub struct GlobalPositionParams {
+pub struct PositionParams {
     /// Centripetal acceleration limit (m/s^2).
     pub max_centripetal_acc: f32,
     /// Bang-bang trajectory X/Y time sync angle precision (rad).
@@ -31,7 +30,7 @@ pub struct GlobalPositionParams {
     pub heading_target_jump_rad: f32,
 }
 
-impl Default for GlobalPositionParams {
+impl Default for PositionParams {
     fn default() -> Self {
         Self {
             max_centripetal_acc: MAX_CENTRIPETAL_ACC,
@@ -90,61 +89,34 @@ fn angular_vel_limit(v_xy: f32, max_vel_angular: f32, max_centripetal_acc: f32) 
     (max_centripetal_acc / v_xy).min(max_vel_angular)
 }
 
-pub struct GlobalPositionManeuver {
+/// Moves to a field pose along a bang-bang trajectory, replanned every tick toward the
+/// (heading-filtered) target.
+pub struct PositionManeuver {
     orient_lag: Option<OrientTargetLag>,
 }
 
-impl GlobalPositionManeuver {
+impl PositionManeuver {
     pub fn new() -> Self {
         Self { orient_lag: None }
     }
-}
 
-impl Default for GlobalPositionManeuver {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Maneuver for GlobalPositionManeuver {
-    const REQUIRES_VISION: bool = true;
-}
-
-impl GlobalPositionManeuver {
-    /// `target`: field pose [x, y, theta] (m, rad). Limits of 0 use the defaults.
+    /// `target`: field pose [x, y, theta] (m, rad). The trajectory limits are `limits`,
+    /// with the linear speed under the hard limit, the angular velocity under the
+    /// centripetal limit and the X/Y sync precision from `ctx.params.position`.
+    /// `replan`: the command changed since the last tick.
     pub fn update(
         &mut self,
         ctx: &mut ControlContext,
+        replan: bool,
         target: Vector3f,
-        max_linear_vel: f32,
-        max_angular_vel: f32,
-        max_linear_acc: f32,
-        max_angular_acc: f32,
-    ) -> Result<WheelOutput, ControlsError> {
-        let key = command_key(
-            id::GLOBAL_POSITION,
-            &[
-                target.x,
-                target.y,
-                target.z,
-                max_linear_vel,
-                max_angular_vel,
-                max_linear_acc,
-                max_angular_acc,
-            ],
-        );
-        let default_params = TrajectoryParams::default();
+        limits: TrajectoryParams,
+    ) -> Result<WheelSetpoints, ControlsError> {
         let traj_params = TrajectoryParams {
-            max_vel_linear: tracking::cap_linear_speed(
-                ctx,
-                or_default(max_linear_vel, default_params.max_vel_linear),
-            ),
-            max_vel_angular: or_default(max_angular_vel, default_params.max_vel_angular),
-            max_accel_linear: or_default(max_linear_acc, default_params.max_accel_linear),
-            max_accel_angular: or_default(max_angular_acc, default_params.max_accel_angular),
-            xy_sync_angle_precision: ctx.params.global_position.xy_sync_angle_precision,
+            max_vel_linear: tracking::cap_linear_speed(ctx, limits.max_vel_linear),
+            xy_sync_angle_precision: ctx.params.position.xy_sync_angle_precision,
+            ..limits
         };
-        let max_centripetal_acc = ctx.params.global_position.max_centripetal_acc;
+        let max_centripetal_acc = ctx.params.position.max_centripetal_acc;
         let dt = ctx.dt;
         let heading = ctx.estimate.state.z;
         let theta = match self.orient_lag.as_mut() {
@@ -152,8 +124,8 @@ impl GlobalPositionManeuver {
                 target.z,
                 heading,
                 dt,
-                ctx.params.global_position.heading_target_tau_s,
-                ctx.params.global_position.heading_target_jump_rad,
+                ctx.params.position.heading_target_tau_s,
+                ctx.params.position.heading_target_jump_rad,
             ),
             None => {
                 let lag = OrientTargetLag::new(target.z, heading);
@@ -179,7 +151,7 @@ impl GlobalPositionManeuver {
             *t = BangBangTraj3D::from_target_pos(t.state, target_pos, params)?;
         }
 
-        let setpoints = tracking::track(ctx, &key, traj_params.max_accel_angular, |seed| {
+        let setpoints = tracking::track(ctx, replan, traj_params.max_accel_angular, |seed| {
             let mut params = traj_params;
             params.max_vel_angular = angular_vel_limit(
                 hypotf(seed[3], seed[4]),
@@ -190,5 +162,11 @@ impl GlobalPositionManeuver {
             Ok(TrackedTrajectory::BangBang(traj))
         })?;
         Ok(tracking::wheel_setpoints(ctx, setpoints))
+    }
+}
+
+impl Default for PositionManeuver {
+    fn default() -> Self {
+        Self::new()
     }
 }

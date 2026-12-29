@@ -14,7 +14,7 @@ pub mod pid;
 pub mod tracking;
 
 use crate::state_estimation::VisionSample;
-use crate::{ControlsError, Vector3f, Vector4f};
+use crate::{ControlsError, Vector2f, Vector3f, Vector4f};
 use context::ControlContext;
 
 /// Wheel motor board control mode.
@@ -31,9 +31,32 @@ pub enum MotorMode {
     VelocityCurrent,
 }
 
-/// A maneuver's output: motor mode, wheel velocity setpoints (rad/s) and wheel current
-/// setpoints (A).
-pub type WheelOutput = (MotorMode, Vector4f, Vector4f);
+/// Wheel setpoints for the motor boards: the motor mode, wheel velocities (rad/s) and
+/// wheel currents (A).
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct WheelSetpoints {
+    pub mode: MotorMode,
+    pub vel: Vector4f,
+    pub current: Vector4f,
+}
+
+impl WheelSetpoints {
+    /// Motors off.
+    pub const OFF: Self = Self {
+        mode: MotorMode::Off,
+        vel: Vector4f::new(0.0, 0.0, 0.0, 0.0),
+        current: Vector4f::new(0.0, 0.0, 0.0, 0.0),
+    };
+}
+
+/// An IMU measurement, robot frame.
+#[derive(Copy, Clone, Debug, Default)]
+pub struct ImuSample {
+    /// X/Y acceleration (m/s^2).
+    pub accel: Vector2f,
+    /// Angular velocity about z (rad/s).
+    pub gyro_w: f32,
+}
 
 /// Per-tick values of the output stages (robot frame) for test instrumentation (HF
 /// capture, stage tests). Written every tick, never read by the controller.
@@ -55,34 +78,31 @@ pub struct OutputDebug {
 ///
 /// - `t_us`: robot clock (microseconds), the time base vision capture timestamps are
 ///   related to.
-/// - `vision`: a new vision measurement, global pose [x, y, theta] and its capture time
-///   on the host clock (microseconds).
+/// - `vision`: a new vision measurement (global pose and its capture time on the host
+///   clock).
 /// - `wheel_vel`: measured wheel velocities (rad/s).
-/// - `imu`: [accel_x (m/s^2), accel_y (m/s^2), gyro_w (rad/s)], robot frame.
+/// - `imu`: the IMU measurement.
 /// - `maneuver`: runs the active maneuver on the context (after the state estimate) and
 ///   returns its motor mode and wheel setpoints.
 ///
-/// The outputs are also left in `ctx.output` (`mode`, `wheel_vel`, `wheel_current`).
+/// The setpoints are also left in `ctx.output.setpoints`.
 pub fn control_update<F>(
     ctx: &mut ControlContext,
     t_us: u64,
-    vision: Option<(Vector3f, u64)>,
+    vision: Option<VisionSample>,
     wheel_vel: Vector4f,
-    imu: Vector3f,
+    imu: ImuSample,
     maneuver: F,
-) -> Result<WheelOutput, ControlsError>
+) -> Result<WheelSetpoints, ControlsError>
 where
-    F: FnOnce(&mut ControlContext) -> Result<WheelOutput, ControlsError>,
+    F: FnOnce(&mut ControlContext) -> Result<WheelSetpoints, ControlsError>,
 {
     ctx.estimate.wheel_vel = wheel_vel;
     // State estimate.
-    let sample = vision.map(|(meas, t_capture_host_us)| VisionSample {
-        meas,
-        t_capture_host_us,
-    });
+    let imu = Vector3f::new(imu.accel.x, imu.accel.y, imu.gyro_w);
     let encoder_vel = ctx.robot_model.wheel_to_local_vel(&wheel_vel);
     let se = &mut ctx.state_estimator;
-    se.tick(t_us, &imu, &encoder_vel, sample.as_ref())
+    se.tick(t_us, &imu, &encoder_vel, vision.as_ref())
         .map_err(|_| ControlsError::SingularMatrix)?;
     let e = &mut ctx.estimate;
     e.buffered
@@ -106,10 +126,6 @@ where
     o.ff_clamped = false;
 
     let out = maneuver(ctx)?;
-    (
-        ctx.output.mode,
-        ctx.output.wheel_vel,
-        ctx.output.wheel_current,
-    ) = out;
+    ctx.output.setpoints = out;
     Ok(out)
 }

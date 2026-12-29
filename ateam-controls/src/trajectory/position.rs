@@ -16,7 +16,7 @@ pub const DEFAULT_XY_TRAJ_SYNC_ANGLE_PRECISION: f32 = 0.01; // rad
 
 /// Parameters controlling trajectory velocity/acceleration limits and error tolerances.
 #[repr(C)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TrajectoryParams {
     pub max_vel_linear: f32,
     pub max_vel_angular: f32,

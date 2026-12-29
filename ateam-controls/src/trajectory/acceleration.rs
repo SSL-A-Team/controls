@@ -2,7 +2,7 @@ use crate::trajectory::Trajectory;
 use crate::{Vector3f, Vector6f, wrap_angle, z_rotation_mat};
 
 /// Frame a commanded acceleration is expressed in.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccelFrame {
     Global,
     /// Robot frame; rotates with the trajectory's own heading, not the estimate.

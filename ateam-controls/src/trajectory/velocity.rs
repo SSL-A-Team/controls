@@ -7,7 +7,7 @@ use crate::trajectory::Trajectory;
 use crate::{Vector3f, Vector6f, wrap_angle, z_rotation_mat};
 use libm::{fabsf, hypotf};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VelocityFrame {
     Global,
     /// Robot frame; rotated to global with the state-estimate heading supplied
