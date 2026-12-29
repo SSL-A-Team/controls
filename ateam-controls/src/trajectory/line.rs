@@ -1,9 +1,9 @@
-use crate::bangbang_trajectory::{
-    BangBangTraj1D, eval_1d_accel_at, eval_1d_state_at, solve_1d_pos, solve_1d_vel,
-};
 use crate::defaults::DEFAULT_CONTROL_DT_US;
 use crate::sqrtf;
 use crate::trajectory::Trajectory;
+use crate::trajectory::position::{
+    BangBangTraj1D, eval_1d_accel_at, eval_1d_state_at, solve_1d_pos, solve_1d_vel,
+};
 use crate::{ControlsError, Vector2f, Vector3f, Vector6f, wrap_angle};
 use libm::{atan2f, fabsf};
 

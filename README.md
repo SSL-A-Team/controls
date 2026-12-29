@@ -6,7 +6,13 @@ The shared code is written primarily in Rust with C interface bindings.
 
 ## Contents
 
-* **ateam-controls** — Primary Rust crate for control algorithms
+* **ateam-controls** — Primary Rust crate for control algorithms (`no_std`):
+  * `trajectory` — the `Trajectory` trait and one reference trajectory per maneuver type
+    (`position`, `velocity`, `acceleration`, `line`, `pivot`)
+  * `maneuvers` — the robot motion maneuvers, one per body control mode
+  * `controller` — the robot body controller (control context, output stages, controller
+    parameters, encoder model, active brake)
+  * `state_estimation`, `robot_model`, `pid`
 * **ateam-controls-c** — C-compatible library and headers
 * **analysis** — Robot calibration routines and ROS motion test scripts
 * **cpp_tests** — Tests for the C-compatible bindings

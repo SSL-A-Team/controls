@@ -1,12 +1,12 @@
-use crate::bangbang_trajectory::{
-    BangBangTraj1D, eval_1d_accel_at, eval_1d_state_at, solve_1d_pos,
-};
 use crate::defaults::{
     DEFAULT_PIVOT_ORBIT_INSET_ANGLE, DEFAULT_PIVOT_ORBIT_MAX_ACCEL_ANGULAR,
     DEFAULT_PIVOT_ORBIT_MAX_VEL_ANGULAR, DEFAULT_PIVOT_ORBIT_RADIUS,
 };
 use crate::sqrtf;
 use crate::trajectory::Trajectory;
+use crate::trajectory::position::{
+    BangBangTraj1D, eval_1d_accel_at, eval_1d_state_at, solve_1d_pos,
+};
 use crate::{ControlsError, Vector3f, Vector6f, wrap_angle};
 use core::f32::consts::PI;
 use libm::{atan2f, cosf, fabsf, sinf};

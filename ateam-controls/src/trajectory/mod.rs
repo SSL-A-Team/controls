@@ -1,3 +1,13 @@
+//! Reference trajectories the controller tracks, one per maneuver type: `position`
+//! (bang-bang to a pose), `velocity` (velocity ramp), `acceleration` (constant acceleration),
+//! `line` (move along a line) and `pivot` (orbit a point).
+
+pub mod acceleration;
+pub mod line;
+pub mod pivot;
+pub mod position;
+pub mod velocity;
+
 use crate::{Vector3f, Vector6f};
 
 /// A self-contained trajectory that owns its time state.
