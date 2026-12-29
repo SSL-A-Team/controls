@@ -2,10 +2,45 @@ use crate::controller::context::ControlContext;
 use crate::controller::{WheelOutput, tracking};
 use crate::maneuvers::{Maneuver, command_key, id, or_default};
 use crate::trajectory::TrackedTrajectory;
-use crate::trajectory::position::{BangBangTraj3D, TrajectoryParams};
+use crate::trajectory::position::{
+    BangBangTraj3D, DEFAULT_XY_TRAJ_SYNC_ANGLE_PRECISION, TrajectoryParams,
+};
 use crate::{ControlsError, Vector3f};
 use core::f32::consts::PI;
 use libm::{fabsf, hypotf, remainderf};
+
+/// Maximum centripetal acceleration (m/s^2) for position moves: the angular
+/// trajectory's velocity limit is min(MAX_CENTRIPETAL_ACC / |v_xy|, max angular
+/// velocity), with v_xy the trajectory's linear velocity, re-evaluated every tick.
+pub const MAX_CENTRIPETAL_ACC: f32 = 2.94;
+/// Heading target smoothing: low-pass time constant of the heading target (s), and the
+/// per-tick target change above which the target is applied without filtering (rad).
+pub const HEADING_TARGET_TAU_S: f32 = 0.1;
+pub const HEADING_TARGET_JUMP_RAD: f32 = 0.05;
+
+/// Global position maneuver parameters.
+#[derive(Clone, Copy, Debug)]
+pub struct GlobalPositionParams {
+    /// Centripetal acceleration limit (m/s^2).
+    pub max_centripetal_acc: f32,
+    /// Bang-bang trajectory X/Y time sync angle precision (rad).
+    pub xy_sync_angle_precision: f32,
+    /// Heading target low-pass time constant (s).
+    pub heading_target_tau_s: f32,
+    /// Heading target change per tick that bypasses the filter (rad).
+    pub heading_target_jump_rad: f32,
+}
+
+impl Default for GlobalPositionParams {
+    fn default() -> Self {
+        Self {
+            max_centripetal_acc: MAX_CENTRIPETAL_ACC,
+            xy_sync_angle_precision: DEFAULT_XY_TRAJ_SYNC_ANGLE_PRECISION,
+            heading_target_tau_s: HEADING_TARGET_TAU_S,
+            heading_target_jump_rad: HEADING_TARGET_JUMP_RAD,
+        }
+    }
+}
 
 /// Orientation-target PT1 (K = 1, time constant `tau_s`, Tustin). The target is taken
 /// as the multi-turn angle nearest the estimated heading. When it moves by more than
@@ -107,9 +142,9 @@ impl GlobalPositionManeuver {
             max_vel_angular: or_default(max_angular_vel, default_params.max_vel_angular),
             max_accel_linear: or_default(max_linear_acc, default_params.max_accel_linear),
             max_accel_angular: or_default(max_angular_acc, default_params.max_accel_angular),
-            xy_sync_angle_precision: ctx.params.traj_xy_sync_angle_precision,
+            xy_sync_angle_precision: ctx.params.global_position.xy_sync_angle_precision,
         };
-        let max_centripetal_acc = ctx.params.max_centripetal_acc;
+        let max_centripetal_acc = ctx.params.global_position.max_centripetal_acc;
         let dt = ctx.dt;
         let heading = ctx.estimate.state.z;
         let theta = match self.orient_lag.as_mut() {
@@ -117,8 +152,8 @@ impl GlobalPositionManeuver {
                 target.z,
                 heading,
                 dt,
-                ctx.params.heading_target_tau_s,
-                ctx.params.heading_target_jump_rad,
+                ctx.params.global_position.heading_target_tau_s,
+                ctx.params.global_position.heading_target_jump_rad,
             ),
             None => {
                 let lag = OrientTargetLag::new(target.z, heading);

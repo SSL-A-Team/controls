@@ -2,21 +2,23 @@
 //! free functions (`controller::control_update`, `controller::tracking`, the maneuvers).
 //! The only methods are construction, resets and the parameter getters and setters.
 
-use crate::controller::encoder_model::EncoderModel;
-use crate::controller::params::{ControlParams, IMU_ACCEL_SAMPLE_RATE_HZ};
-use crate::controller::tracking::TrackingDebug;
+use crate::controller::encoder_model::{EncoderModel, EncoderModelParams};
+use crate::controller::tracking::{TrackingDebug, TrackingParams};
 use crate::controller::{MotorMode, OutputDebug};
-use crate::defaults::{
-    DEFAULT_EKF_BUFF_LEN, DEFAULT_MAX_VEL_LINEAR, DEFAULT_VISION_BUFF_LEN, EKF_MEAS_LEN,
-    EKF_STATE_LEN,
-};
-use crate::maneuvers::COMMAND_KEY_LEN;
+use crate::maneuvers::brake::BrakeParams;
+use crate::maneuvers::global_position::GlobalPositionParams;
+use crate::maneuvers::{COMMAND_KEY_LEN, ManeuverParams};
 use crate::robot_model::{RobotModel, RobotPhysicalParams};
 use crate::state_estimation::{
     BufferedEKF, BufferedEKFParams, Odometer, OdometerParams, StateEstimator, VisionFilter,
     VisionFilterParams,
 };
+use crate::state_estimation::{
+    DEFAULT_EKF_BUFF_LEN, DEFAULT_VISION_BUFF_LEN, EKF_MEAS_LEN, EKF_STATE_LEN,
+    IMU_ACCEL_LPF_CUTOFF_HZ, IMU_ACCEL_SAMPLE_RATE_HZ,
+};
 use crate::trajectory::TrackedTrajectory;
+use crate::trajectory::position::DEFAULT_MAX_VEL_LINEAR;
 use crate::{Vector2f, Vector3f, Vector4f, Vector6f, sqrtf};
 use nalgebra::{SMatrix, SVector};
 
@@ -93,6 +95,32 @@ pub struct OutputState {
     pub debug: OutputDebug,
 }
 
+/// Controller parameters settable at runtime (the radio parameters), grouped by the
+/// module that uses them; each module holds its defaults.
+#[derive(Clone, Copy, Debug)]
+pub struct ControlParams {
+    pub tracking: TrackingParams,
+    pub encoder_model: EncoderModelParams,
+    pub brake: BrakeParams,
+    pub global_position: GlobalPositionParams,
+    pub maneuver: ManeuverParams,
+    /// IMU X/Y acceleration low-pass cutoff (Hz), applied by the IMU driver.
+    pub imu_accel_lpf_cutoff_hz: f32,
+}
+
+impl Default for ControlParams {
+    fn default() -> Self {
+        Self {
+            tracking: TrackingParams::default(),
+            encoder_model: EncoderModelParams::default(),
+            brake: BrakeParams::default(),
+            global_position: GlobalPositionParams::default(),
+            maneuver: ManeuverParams::default(),
+            imu_accel_lpf_cutoff_hz: IMU_ACCEL_LPF_CUTOFF_HZ,
+        }
+    }
+}
+
 pub struct ControlContext {
     /// Control period (s).
     pub dt: f32,
@@ -120,7 +148,7 @@ impl ControlContext {
             estimate: StateEstimate::default(),
             tracking: TrackingState::default(),
             output: OutputState {
-                enc_model: EncoderModel::new(dt, params.enc_model_k, params.enc_model_t),
+                enc_model: EncoderModel::new(dt, params.encoder_model),
                 ff_current: Vector4f::zeros(),
                 body_vel: Vector3f::zeros(),
                 body_accel: Vector3f::zeros(),
@@ -155,7 +183,7 @@ impl ControlContext {
     pub fn reset_output(&mut self) {
         let p = &self.params;
         let o = &mut self.output;
-        o.enc_model = EncoderModel::new(self.dt, p.enc_model_k, p.enc_model_t);
+        o.enc_model = EncoderModel::new(self.dt, p.encoder_model);
         o.ff_current = Vector4f::zeros();
         o.body_vel = Vector3f::zeros();
         o.body_accel = Vector3f::zeros();
@@ -412,10 +440,10 @@ impl ControlContext {
     pub fn enc_model(&self) -> [f32; 4] {
         let p = &self.params;
         [
-            p.enc_model_k[0],
-            p.enc_model_k[1],
-            p.enc_model_t[0],
-            p.enc_model_t[1],
+            p.encoder_model.k[0],
+            p.encoder_model.k[1],
+            p.encoder_model.t[0],
+            p.encoder_model.t[1],
         ]
     }
 
@@ -423,14 +451,17 @@ impl ControlContext {
         if !positive(&v[0..2]) || !non_negative(&v[2..4]) {
             return false;
         }
-        self.params.enc_model_k = [v[0], v[1]];
-        self.params.enc_model_t = [v[2], v[3]];
+        self.params.encoder_model.k = [v[0], v[1]];
+        self.params.encoder_model.t = [v[2], v[3]];
         true
     }
 
     /// Position feedback [K xy, K w, MAX xy, MAX w, ANTI_JITTER xy, ANTI_JITTER w, VEL_K w].
     pub fn fb_pos(&self) -> [f32; 7] {
-        let (xy, w) = (self.params.pos_fb_xy, self.params.pos_fb_w);
+        let (xy, w) = (
+            self.params.tracking.pos_fb_xy,
+            self.params.tracking.pos_fb_w,
+        );
         [xy[0], w[0], xy[1], w[1], xy[2], w[2], w[3]]
     }
 
@@ -438,43 +469,43 @@ impl ControlContext {
         if !non_negative(&v) {
             return false;
         }
-        self.params.pos_fb_xy = Vector3f::new(v[0], v[2], v[4]);
-        self.params.pos_fb_w = Vector4f::new(v[1], v[3], v[5], v[6]);
+        self.params.tracking.pos_fb_xy = Vector3f::new(v[0], v[2], v[4]);
+        self.params.tracking.pos_fb_w = Vector4f::new(v[1], v[3], v[5], v[6]);
         true
     }
 
     /// Feed-forward wheel current slope limit (A/s).
     pub fn ff_wheel_current_slope_limit(&self) -> f32 {
-        self.params.wheel_current_slope_limit_a_per_s
+        self.params.tracking.wheel_current_slope_limit_a_per_s
     }
 
     pub fn set_ff_wheel_current_slope_limit(&mut self, v: f32) -> bool {
         positive(&[v]) && {
-            self.params.wheel_current_slope_limit_a_per_s = v;
+            self.params.tracking.wheel_current_slope_limit_a_per_s = v;
             true
         }
     }
 
     /// Centripetal acceleration limit for position moves (m/s^2).
     pub fn max_centripetal_acc(&self) -> f32 {
-        self.params.max_centripetal_acc
+        self.params.global_position.max_centripetal_acc
     }
 
     pub fn set_max_centripetal_acc(&mut self, v: f32) -> bool {
         positive(&[v]) && {
-            self.params.max_centripetal_acc = v;
+            self.params.global_position.max_centripetal_acc = v;
             true
         }
     }
 
     /// Bang-bang X/Y time sync angle precision (rad).
     pub fn traj_xy_sync(&self) -> f32 {
-        self.params.traj_xy_sync_angle_precision
+        self.params.global_position.xy_sync_angle_precision
     }
 
     pub fn set_traj_xy_sync(&mut self, v: f32) -> bool {
         non_negative(&[v]) && {
-            self.params.traj_xy_sync_angle_precision = v;
+            self.params.global_position.xy_sync_angle_precision = v;
             true
         }
     }
@@ -482,8 +513,8 @@ impl ControlContext {
     /// Heading target filter [time constant (s), jump that bypasses it (rad)].
     pub fn heading_target_filter(&self) -> [f32; 2] {
         [
-            self.params.heading_target_tau_s,
-            self.params.heading_target_jump_rad,
+            self.params.global_position.heading_target_tau_s,
+            self.params.global_position.heading_target_jump_rad,
         ]
     }
 
@@ -491,8 +522,8 @@ impl ControlContext {
         if !positive(&v[0..1]) || !non_negative(&v[1..2]) {
             return false;
         }
-        self.params.heading_target_tau_s = v[0];
-        self.params.heading_target_jump_rad = v[1];
+        self.params.global_position.heading_target_tau_s = v[0];
+        self.params.global_position.heading_target_jump_rad = v[1];
         true
     }
 
@@ -501,9 +532,9 @@ impl ControlContext {
     pub fn body_vel_limit(&self) -> [f32; 3] {
         let p = &self.params;
         [
-            p.body_vel_clamp_linear,
-            p.body_vel_clamp_angular,
-            p.stop_state_linear_speed_limit,
+            p.tracking.body_vel_clamp_linear,
+            p.tracking.body_vel_clamp_angular,
+            p.tracking.stop_state_linear_speed_limit,
         ]
     }
 
@@ -511,37 +542,37 @@ impl ControlContext {
         if !positive(&v) {
             return false;
         }
-        self.params.body_vel_clamp_linear = v[0];
-        self.params.body_vel_clamp_angular = v[1];
-        self.params.stop_state_linear_speed_limit = v[2];
+        self.params.tracking.body_vel_clamp_linear = v[0];
+        self.params.tracking.body_vel_clamp_angular = v[1];
+        self.params.tracking.stop_state_linear_speed_limit = v[2];
         true
     }
 
     /// Active brake [Kp (A/(rad/s)), anti-jitter (rad/s), max current (A)].
     pub fn active_brake(&self) -> [f32; 3] {
         let p = &self.params;
-        [p.brake_kp, p.brake_anti_jitter_rads, p.brake_max_current_a]
+        [p.brake.kp, p.brake.anti_jitter_rads, p.brake.max_current_a]
     }
 
     pub fn set_active_brake(&mut self, v: [f32; 3]) -> bool {
         if !non_negative(&v) {
             return false;
         }
-        self.params.brake_kp = v[0];
-        self.params.brake_anti_jitter_rads = v[1];
-        self.params.brake_max_current_a = v[2];
+        self.params.brake.kp = v[0];
+        self.params.brake.anti_jitter_rads = v[1];
+        self.params.brake.max_current_a = v[2];
         true
     }
 
     /// Tracking divergence thresholds [pos linear (m), pos angular (rad), vel linear
     /// (m/s), vel angular (rad/s)].
     pub fn tracking_divergence_threshold(&self) -> [f32; 4] {
-        self.params.tracking_divergence_thresh.into()
+        self.params.tracking.divergence_thresh.into()
     }
 
     pub fn set_tracking_divergence_threshold(&mut self, v: [f32; 4]) -> bool {
         positive(&v) && {
-            self.params.tracking_divergence_thresh = Vector4f::from(v);
+            self.params.tracking.divergence_thresh = Vector4f::from(v);
             true
         }
     }
@@ -549,8 +580,8 @@ impl ControlContext {
     /// Brake to rest: [wheel speed at rest (rad/s), ticks at rest]
     pub fn brake_rest(&self) -> [f32; 2] {
         [
-            self.params.rest_wheel_vel_radps,
-            self.params.rest_ticks as f32,
+            self.params.brake.rest_wheel_vel_radps,
+            self.params.brake.rest_ticks as f32,
         ]
     }
 
@@ -558,20 +589,20 @@ impl ControlContext {
         if !non_negative(&v) || v[1] < 1.0 {
             return false;
         }
-        self.params.rest_wheel_vel_radps = v[0];
-        self.params.rest_ticks = libm::roundf(v[1]) as u32;
+        self.params.brake.rest_wheel_vel_radps = v[0];
+        self.params.brake.rest_ticks = libm::roundf(v[1]) as u32;
         true
     }
 
     /// Time without a command before the robot brakes to rest and turns its motors off (s).
     pub fn command_timeout(&self) -> f32 {
-        self.params.command_timeout_s
+        self.params.maneuver.command_timeout_s
     }
 
     pub fn set_command_timeout(&mut self, v: f32) -> bool {
         // bounded: this is the lockout when the radio link is lost
         positive(&[v]) && v <= MAX_COMMAND_TIMEOUT_S && {
-            self.params.command_timeout_s = v;
+            self.params.maneuver.command_timeout_s = v;
             true
         }
     }

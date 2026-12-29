@@ -3,15 +3,122 @@ use core::f32::consts::PI;
 use libm::{cosf, fabsf, roundf, sinf};
 use nalgebra::{Rotation2, SMatrix, SVector};
 
-use crate::defaults::{
-    DEFAULT_ACCEL_BIAS_MAX_GYRO_RADPS, DEFAULT_ACCEL_BIAS_TAU_S, DEFAULT_CONTROL_DT_US,
-    DEFAULT_EKF_CORR_COEF, DEFAULT_EKF_Q, DEFAULT_EKF_R, DEFAULT_EKF_ZUPT_VAR_MPS2,
-    DEFAULT_ENCODER_STANDSTILL_MPS, DEFAULT_ENCODER_STANDSTILL_RADPS,
-    DEFAULT_VISION_ACCEPT_RADIUS_BASE_M, DEFAULT_VISION_ACCEPT_RADIUS_RATE_MPS,
-    DEFAULT_VISION_ACCEPT_VARIANCE_M2, DEFAULT_VISION_INACTIVE_THRESHOLD_US,
-    DEFAULT_VISION_MAX_AGE_ACCEPTANCE_US, DEFAULT_VISION_MIN_LATENCY_US,
-    DEFAULT_VISION_SEED_SAMPLES, EKF_INPUT_LEN, EKF_MEAS_LEN, EKF_STATE_LEN,
-};
+use crate::controller::DEFAULT_CONTROL_DT_US;
+use crate::trajectory::position::DEFAULT_MAX_VEL_LINEAR;
+
+/// -3 dB cutoff of the firmware low-pass filter on the X and Y accelerations,
+/// rejecting motor and wheel vibration before the state estimator uses them.
+pub const IMU_ACCEL_LPF_CUTOFF_HZ: f32 = 40.0;
+/// Sample rate (Hz) of the firmware accel low-pass filter: the IMU output data
+/// rate (the control board checks its IMU configuration against it).
+pub const IMU_ACCEL_SAMPLE_RATE_HZ: f32 = 1600.0;
+/// IMU gyroscope full-scale range (2000 deg/s).
+pub const IMU_GYRO_MAX_RAD_S: f32 = 2000.0 * core::f32::consts::PI / 180.0;
+
+// Defines how far back in time the EKF should run within the buffered EKF
+pub const DEFAULT_EKF_BUFF_LEN: usize = 192;
+pub const EKF_STATE_LEN: usize = 5;
+pub const EKF_INPUT_LEN: usize = 3;
+pub const EKF_MEAS_LEN: usize = 3;
+// Vision is ~0.2 mm / 0.09 deg std at rest on our field; these also absorb motion blur
+// and timing jitter. Real-time estimate vs vision while moving (Nov 13, robot 2):
+// 50 mm / 0.1 rad 7.6 mm, 10 mm / 0.03 rad 5.4 mm, 3 mm / 0.01 rad 5.3 mm / 0.36 deg;
+// no change in command jitter. Kept at 10 mm for noisier multi-camera vision.
+const DEFAULT_EKF_VISION_VAR_M: f32 = 0.01 * 0.01;
+const DEFAULT_EKF_VISION_VAR_RAD: f32 = 0.01 * 0.01;
+// Defines the measurement covariance matrix for the EKF
+pub const DEFAULT_EKF_R: SMatrix<f32, EKF_MEAS_LEN, EKF_MEAS_LEN> =
+    SMatrix::<f32, EKF_MEAS_LEN, EKF_MEAS_LEN>::new(
+        DEFAULT_EKF_VISION_VAR_M,
+        0.,
+        0.,
+        0.,
+        DEFAULT_EKF_VISION_VAR_M,
+        0.,
+        0.,
+        0.,
+        DEFAULT_EKF_VISION_VAR_RAD,
+    );
+const EKF_PROC_VAR_M: f32 = 0.001 * 0.001; // m
+const EKF_PROC_VAR_RAD: f32 = 0.001 * 0.001; // rad
+const EKF_PROC_VAR_MPS: f32 = 0.005 * 0.005; // m/s
+// Defines the process covariance matrix for the EKF
+pub const DEFAULT_EKF_Q: SMatrix<f32, EKF_STATE_LEN, EKF_STATE_LEN> =
+    SMatrix::<f32, EKF_STATE_LEN, EKF_STATE_LEN>::new(
+        EKF_PROC_VAR_M,
+        0.,
+        0.,
+        0.,
+        0.,
+        0.,
+        EKF_PROC_VAR_M,
+        0.,
+        0.,
+        0.,
+        0.,
+        0.,
+        EKF_PROC_VAR_RAD,
+        0.,
+        0.,
+        0.,
+        0.,
+        0.,
+        EKF_PROC_VAR_MPS,
+        0.,
+        0.,
+        0.,
+        0.,
+        0.,
+        EKF_PROC_VAR_MPS,
+    );
+pub const DEFAULT_EKF_CORR_COEF: f32 = 1.0;
+
+pub const DEFAULT_VISION_BUFF_LEN: usize = 256;
+// DEFAULT_VISION_ACCEPT_VARIANCE_M2 and DEFAULT_VISION_SEED_SAMPLES control the
+// startup stability check: the robot must receive SEED_SAMPLES consecutive
+// vision measurements whose positional standard deviation is below the
+// threshold before the KF is seeded, implicitly requiring the robot to be
+// near-stationary at boot.
+pub const DEFAULT_VISION_ACCEPT_VARIANCE_M2: f32 = 0.03 * 0.03; // 3 cm standard deviation
+pub const DEFAULT_VISION_SEED_SAMPLES: usize = 20;
+// Experimentally measured minimum latency from the time of camera capture to
+// the time the robot receives the vision measurement. Used to determine the
+// clock skew between the robot and the vision host. This is then used to place
+// the vision measurement at the correct instant in the EKF buffer and throw out
+// old measurements.
+// Includes the camera pipeline before SSL-Vision stamps t_capture: t_capture -> PC
+// is only 8-12 ms (+ up to 17 ms for the 60 Hz bridge, + radio), yet the image is
+// older. Measured by aligning vision heading, at its EKF placement time, with gyro-
+// and encoder-integrated heading during fast rotation (Nov 13, robot 2): 15 ms put
+// vision 42 ms late, 87 ms 32 ms early, 97 ms 42 ms early -> 56 ms.
+pub const DEFAULT_VISION_MIN_LATENCY_US: u64 = 56_000; // 56 ms
+// Applied ages then run ~60-120 ms (30 fps vision, 60 Hz commands)
+pub const DEFAULT_VISION_MAX_AGE_ACCEPTANCE_US: u64 = 130_000; // 130 ms
+// Timeout to consider vision as "inactive". This may stop the robot if the
+// active control mode requires absolute vision positioning.
+pub const DEFAULT_VISION_INACTIVE_THRESHOLD_US: u64 = 500_000; // 500 ms
+// TODO: Tighten slack with testing
+pub const DEFAULT_VISION_STATE_ESTIMATE_ERROR_SLACK_M: f32 = 0.5; // 0.5 m
+// DEFAULT_VISION_ACCEPT_RADIUS_BASE_M is derived from the worst-case error between a valid
+// vision measurement and the state estimate's dead-reckoned position:
+// base_radius = v_max * t_latency + slack
+pub const DEFAULT_VISION_ACCEPT_RADIUS_BASE_M: f32 =
+    DEFAULT_MAX_VEL_LINEAR * (DEFAULT_VISION_MAX_AGE_ACCEPTANCE_US as f32) * 1e-6
+        + DEFAULT_VISION_STATE_ESTIMATE_ERROR_SLACK_M;
+// DEFAULT_VISION_ACCEPT_RADIUS_RATE_MPS is the expansion rate for accepting a
+// vision measurement as valid after initialization or after vision loss
+pub const DEFAULT_VISION_ACCEPT_RADIUS_RATE_MPS: f32 = 2.0; // 2 m/s
+// Robot angular velocity threshold measured from encoders to consider the robot at standstill, gyro measurement is used otherwise
+pub const DEFAULT_ENCODER_STANDSTILL_RADPS: f32 = 0.01; // 0.01 rad/s
+// Robot linear speed threshold measured from encoders to consider the robot at standstill,
+// which applies a zero-velocity update (ZUPT) to the EKF
+pub const DEFAULT_ENCODER_STANDSTILL_MPS: f32 = 0.005; // 5 mm/s
+// Variance of the EKF zero-velocity pseudo-measurement on [vx, vy]
+pub const DEFAULT_EKF_ZUPT_VAR_MPS2: f32 = 0.002 * 0.002; // (m/s)^2
+// Time constant of the accelerometer [x, y] bias estimate, learned at standstill
+pub const DEFAULT_ACCEL_BIAS_TAU_S: f32 = 1.0; // s
+// Gyro rate above which the accelerometer bias is not learned (an off-center IMU sees centripetal acceleration)
+pub const DEFAULT_ACCEL_BIAS_MAX_GYRO_RADPS: f32 = 0.05; // rad/s
 
 #[derive(Clone, Copy)]
 pub struct VisionSample {
@@ -1169,7 +1276,6 @@ impl<const K: usize, const L: usize> Default for StateEstimator<K, L> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::defaults::DEFAULT_EKF_BUFF_LEN;
 
     fn tick_ekf_n(ekf: &mut BufferedEKF<DEFAULT_EKF_BUFF_LEN>, n: usize, standstill: bool) {
         for _ in 0..n {

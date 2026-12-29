@@ -5,9 +5,11 @@
 // Sensor inputs and commands are passed as plain values.
 #![allow(clippy::too_many_arguments)]
 
+/// Control loop period (us).
+pub const DEFAULT_CONTROL_DT_US: u32 = 1000; // 1ms
+
 pub mod context;
 pub mod encoder_model;
-pub mod params;
 pub mod pid;
 pub mod tracking;
 

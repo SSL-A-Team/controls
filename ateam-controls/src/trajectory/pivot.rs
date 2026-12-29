@@ -1,7 +1,3 @@
-use crate::defaults::{
-    DEFAULT_PIVOT_ORBIT_INSET_ANGLE, DEFAULT_PIVOT_ORBIT_MAX_ACCEL_ANGULAR,
-    DEFAULT_PIVOT_ORBIT_MAX_VEL_ANGULAR, DEFAULT_PIVOT_ORBIT_RADIUS,
-};
 use crate::sqrtf;
 use crate::trajectory::Trajectory;
 use crate::trajectory::position::{
@@ -10,6 +6,12 @@ use crate::trajectory::position::{
 use crate::{ControlsError, Vector3f, Vector6f, wrap_angle};
 use core::f32::consts::PI;
 use libm::{atan2f, cosf, fabsf, sinf};
+
+// Pivot Params
+pub const DEFAULT_PIVOT_ORBIT_MAX_VEL_ANGULAR: f32 = 10.0; // rad/s
+pub const DEFAULT_PIVOT_ORBIT_MAX_ACCEL_ANGULAR: f32 = 7.0; // rad/s^2
+pub const DEFAULT_PIVOT_ORBIT_RADIUS: f32 = 0.12; // m
+pub const DEFAULT_PIVOT_ORBIT_INSET_ANGLE: f32 = 1.1; // rad
 
 /// Two candidate circles tie on travel distance when both orbits cover (close to)
 /// half a revolution; within this tolerance the CCW orbit is preferred.

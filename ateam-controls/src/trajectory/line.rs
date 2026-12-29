@@ -1,11 +1,17 @@
-use crate::defaults::DEFAULT_CONTROL_DT_US;
+use crate::controller::DEFAULT_CONTROL_DT_US;
 use crate::sqrtf;
 use crate::trajectory::Trajectory;
 use crate::trajectory::position::{
-    BangBangTraj1D, eval_1d_accel_at, eval_1d_state_at, solve_1d_pos, solve_1d_vel,
+    BangBangTraj1D, DEFAULT_MAX_ACCEL_ANGULAR, DEFAULT_MAX_ACCEL_LINEAR, DEFAULT_MAX_VEL_ANGULAR,
+    DEFAULT_MAX_VEL_LINEAR, eval_1d_accel_at, eval_1d_state_at, solve_1d_pos, solve_1d_vel,
 };
 use crate::{ControlsError, Vector2f, Vector3f, Vector6f, wrap_angle};
 use libm::{atan2f, fabsf};
+
+// Linear (line-following) trajectory limits
+/// Perpendicular distance from the line (m) below which the robot begins
+/// accelerating along the line toward the target colinear velocity.
+pub const DEFAULT_LINEAR_COLINEAR_START_THRESH: f32 = 0.01; // m
 
 /// How the heading axis of a [`LinearTrajectory`] is driven.
 #[repr(C)]
@@ -52,7 +58,6 @@ pub struct LinearParams {
 
 impl Default for LinearParams {
     fn default() -> Self {
-        use crate::defaults::*;
         Self {
             max_vel_colinear: DEFAULT_MAX_VEL_LINEAR,
             max_vel_perp: DEFAULT_MAX_VEL_LINEAR,

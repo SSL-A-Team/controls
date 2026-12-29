@@ -5,15 +5,92 @@
 //! (`cap_linear_speed`) and again in `wheel_setpoints`.
 
 use crate::controller::context::{ControlContext, stage_bypass};
-use crate::controller::params::WHEEL_FF_CURRENT_LIMIT_A;
 use crate::controller::{MotorMode, WheelOutput};
 use crate::maneuvers::COMMAND_KEY_LEN;
+use crate::state_estimation::IMU_GYRO_MAX_RAD_S;
 use crate::trajectory::velocity::{VelocityFrame, VelocityRamp};
 use crate::trajectory::{TrackedTrajectory, Trajectory};
-use crate::{ControlsError, Vector2f, Vector3f, Vector6f, z_rotation_mat};
+use crate::{ControlsError, Vector2f, Vector3f, Vector4f, Vector6f, z_rotation_mat};
 use core::f32::consts::PI;
 use libm::{cosf, fabsf, hypotf, remainderf, sinf};
 use nalgebra::SMatrix;
+
+/// Per-wheel feed-forward current clamp (A), below the 7.0 A peak current of the wheel
+/// motors (Nanotec DF45M024053-A2). The wheel firmware clamps the total current again.
+pub const WHEEL_FF_CURRENT_LIMIT_A: f32 = 6.63;
+
+// Trajectory tracking feedback, computed in the robot (local) frame. Position error is
+// fed into the velocity setpoint (the wheel velocity loops do the correcting); the
+// wheel torque path carries the trajectory acceleration feed-forward plus friction
+// compensation for the commanded velocity. Inside the anti-jitter threshold both the
+// feedback and the acceleration feed-forward are scaled linearly to zero. With vision,
+// the trajectory restarts from the estimate when the XY error exceeds MAX / K (where
+// the XY position feedback saturates).
+
+/// [K (1/s), MAX (m/s), ANTI_JITTER (m)]: v_xy += clamp(K * pos_err_xy, MAX).
+// Untuned starting point (MAX was 0.3 on the previous controller). With MAX / K =
+// 0.25 m the trajectory restart threshold is 25 cm.
+pub const POS_FB_XY: Vector3f = Vector3f::new(8.0, 2.0, 0.01);
+
+/// [POS_K (1/s), POS_MAX (rad/s), ANTI_JITTER (rad), VEL_K]:
+/// w += clamp(POS_K * theta_err, POS_MAX) + VEL_K * (w_traj - w_est).
+// Untuned starting point (POS_MAX was 2 on the previous controller).
+pub const POS_FB_W: Vector4f = Vector4f::new(8.0, 8.0, 0.01, 2.0);
+
+/// [ERROR_POS_LINEAR (m), ERROR_POS_ANGULAR (rad), ERROR_VEL_LINEAR (m/s),
+/// ERROR_VEL_ANGULAR (rad/s)]: trajectory-vs-estimate errors above which closed-loop
+/// tracking is considered diverged (see `diverged`).
+pub const TRACKING_DIVERGENCE_THRESHOLD: Vector4f = Vector4f::new(1.0, 1.57, 5.0, 10.0);
+
+/// Maximum feed-forward wheel current change per second (~0.37 A per 1 ms tick).
+pub const WHEEL_CURRENT_SLOPE_LIMIT_A_PER_S: f32 = 368.0;
+
+/// Maximum magnitude of the body-level velocity output [linear (m/s), angular (rad/s)].
+/// Clamped before conversion to wheel velocity setpoints.
+pub const BODY_VEL_CLAMP_LINEAR: f32 = 10.0; // m/s
+pub const BODY_VEL_CLAMP_ANGULAR: f32 = 5.0 * core::f32::consts::TAU; // rad/s (5 RPS), approx. 31.5 rad/s
+// The estimator cannot observe angular velocities beyond the gyro's range.
+const _: () = assert!(
+    BODY_VEL_CLAMP_ANGULAR <= IMU_GYRO_MAX_RAD_S,
+    "BODY_VEL_CLAMP_ANGULAR exceeds IMU gyroscope maximum (2000 deg/s)"
+);
+
+/// Maximum linear speed (m/s) during the SSL stop state, below the 1.5 m/s rule limit
+/// for a safety buffer. Applied as a hard limit (planning and output).
+pub const STOP_STATE_LINEAR_SPEED_LIMIT: f32 = 1.25; // m/s
+
+/// Tracking and output stage parameters.
+#[derive(Clone, Copy, Debug)]
+pub struct TrackingParams {
+    /// XY position feedback [K (1/s), MAX (m/s), ANTI_JITTER (m)].
+    pub pos_fb_xy: Vector3f,
+    /// Angular feedback [POS_K (1/s), POS_MAX (rad/s), ANTI_JITTER (rad), VEL_K].
+    pub pos_fb_w: Vector4f,
+    /// Divergence thresholds [pos linear (m), pos angular (rad), vel linear (m/s),
+    /// vel angular (rad/s)].
+    pub divergence_thresh: Vector4f,
+    /// Feed-forward wheel current slope limit (A/s).
+    pub wheel_current_slope_limit_a_per_s: f32,
+    /// Body velocity output clamps (m/s, rad/s).
+    pub body_vel_clamp_linear: f32,
+    pub body_vel_clamp_angular: f32,
+    /// Linear speed limit during the SSL stop state (m/s).
+    pub stop_state_linear_speed_limit: f32,
+}
+
+impl Default for TrackingParams {
+    fn default() -> Self {
+        Self {
+            pos_fb_xy: POS_FB_XY,
+            pos_fb_w: POS_FB_W,
+            divergence_thresh: TRACKING_DIVERGENCE_THRESHOLD,
+            wheel_current_slope_limit_a_per_s: WHEEL_CURRENT_SLOPE_LIMIT_A_PER_S,
+            body_vel_clamp_linear: BODY_VEL_CLAMP_LINEAR,
+            body_vel_clamp_angular: BODY_VEL_CLAMP_ANGULAR,
+            stop_state_linear_speed_limit: STOP_STATE_LINEAR_SPEED_LIMIT,
+        }
+    }
+}
 
 /// Body setpoints, in the robot (local) frame at the estimated heading.
 #[derive(Copy, Clone, Default)]
@@ -197,7 +274,7 @@ pub fn track_velocity(
     let k_vel_w = if ctx.bypassed(stage_bypass::W_FB) {
         0.0
     } else {
-        ctx.params.pos_fb_w[3]
+        ctx.params.tracking.pos_fb_w[3]
     };
     let rate_fb_w = (traj_vel.z - ctx.estimate.state[5]) * k_vel_w;
     vel.z = traj_vel.z + rate_fb_w;
@@ -252,11 +329,17 @@ pub fn wheel_setpoints(ctx: &mut ControlContext, setpoints: BodySetpoints) -> Wh
     // Clamp body-level velocity before converting to wheel velocity setpoints.
     let clamp = |v: Vector3f| {
         Vector3f::new(
-            v.x.clamp(-params.body_vel_clamp_linear, params.body_vel_clamp_linear),
-            v.y.clamp(-params.body_vel_clamp_linear, params.body_vel_clamp_linear),
+            v.x.clamp(
+                -params.tracking.body_vel_clamp_linear,
+                params.tracking.body_vel_clamp_linear,
+            ),
+            v.y.clamp(
+                -params.tracking.body_vel_clamp_linear,
+                params.tracking.body_vel_clamp_linear,
+            ),
             v.z.clamp(
-                -params.body_vel_clamp_angular,
-                params.body_vel_clamp_angular,
+                -params.tracking.body_vel_clamp_angular,
+                params.tracking.body_vel_clamp_angular,
             ),
         )
     };
@@ -299,7 +382,7 @@ pub fn wheel_setpoints(ctx: &mut ControlContext, setpoints: BodySetpoints) -> Wh
     let max_step = if ctx.bypassed(stage_bypass::SLOPE_LIMIT) {
         f32::INFINITY
     } else {
-        params.wheel_current_slope_limit_a_per_s * ctx.dt
+        params.tracking.wheel_current_slope_limit_a_per_s * ctx.dt
     };
     let ff_current = &mut ctx.output.ff_current;
     for i in 0..4 {
@@ -340,7 +423,7 @@ pub fn diverged(ctx: &ControlContext) -> bool {
     };
     let traj_state = traj.sample().0;
     let est = ctx.estimate.state;
-    let thresh = ctx.params.tracking_divergence_thresh;
+    let thresh = ctx.params.tracking.divergence_thresh;
     let linear_pos_error = hypotf(traj_state[0] - est[0], traj_state[1] - est[1]);
     let angular_pos_error = fabsf(remainderf(traj_state[2] - est[2], 2.0 * PI));
     let linear_vel_error = hypotf(traj_state[3] - est[3], traj_state[4] - est[4]);
@@ -393,7 +476,10 @@ fn restart_if_xy_error_large(ctx: &mut ControlContext) {
     };
     let est = ctx.estimate.state;
     let err = hypotf(ref_xy.x - est.x, ref_xy.y - est.y);
-    let [k_xy, max_xy] = [ctx.params.pos_fb_xy[0], ctx.params.pos_fb_xy[1]];
+    let [k_xy, max_xy] = [
+        ctx.params.tracking.pos_fb_xy[0],
+        ctx.params.tracking.pos_fb_xy[1],
+    ];
     if err > max_xy / k_xy {
         ctx.tracking.trajectory = None;
     }
@@ -473,7 +559,7 @@ fn tracking_setpoints(
     let mut vel_xy = heading_err_rot * Vector2f::new(traj_vel_local.x, traj_vel_local.y);
     let mut acc_xy = heading_err_rot * Vector2f::new(traj_acc_local.x, traj_acc_local.y);
 
-    let fb_xy = ctx.params.pos_fb_xy;
+    let fb_xy = ctx.params.tracking.pos_fb_xy;
     let [mut k_xy, max_xy, mut aj_xy] = [fb_xy[0], fb_xy[1], fb_xy[2]];
     if ctx.bypassed(stage_bypass::XY_FB) {
         k_xy = 0.0;
@@ -495,7 +581,7 @@ fn tracking_setpoints(
     acc_xy *= scale_xy;
 
     // W
-    let fb_w = ctx.params.pos_fb_w;
+    let fb_w = ctx.params.tracking.pos_fb_w;
     let [mut k_w, max_w, mut aj_w, mut k_vel_w] = [fb_w[0], fb_w[1], fb_w[2], fb_w[3]];
     if ctx.bypassed(stage_bypass::W_FB) {
         k_w = 0.0;

@@ -31,7 +31,6 @@ macro_rules! log_error {
 
 pub mod controller;
 pub mod ctypes;
-pub mod defaults;
 pub mod maneuvers;
 pub mod robot_model;
 pub mod state_estimation;

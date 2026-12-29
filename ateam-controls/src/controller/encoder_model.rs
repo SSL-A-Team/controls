@@ -7,6 +7,29 @@
 use crate::Vector2f;
 use libm::fabsf;
 
+/// Encoder model per local axis [x, y]: gain K and time constant per unit speed T
+/// (s / (m/s)). Untuned starting point.
+pub const ENC_MODEL_K: [f32; 2] = [1.0, 0.95];
+pub const ENC_MODEL_T: [f32; 2] = [0.05, 0.095];
+
+/// Encoder model parameters, per local axis [x, y].
+#[derive(Clone, Copy, Debug)]
+pub struct EncoderModelParams {
+    /// Gain.
+    pub k: [f32; 2],
+    /// Time constant per unit speed (s / (m/s)).
+    pub t: [f32; 2],
+}
+
+impl Default for EncoderModelParams {
+    fn default() -> Self {
+        Self {
+            k: ENC_MODEL_K,
+            t: ENC_MODEL_T,
+        }
+    }
+}
+
 const INVERSION_STEPS: usize = 10;
 const T_MIN_S: f32 = 0.001;
 
@@ -20,11 +43,10 @@ pub struct EncoderModel {
 }
 
 impl EncoderModel {
-    /// `k` gain and `t` time constant per unit speed (s / (m/s)), per local axis [x, y].
-    pub fn new(dt: f32, k: [f32; 2], t: [f32; 2]) -> Self {
+    pub fn new(dt: f32, params: EncoderModelParams) -> Self {
         Self {
-            k,
-            t,
+            k: params.k,
+            t: params.t,
             dt,
             state: [0.0; 2],
         }

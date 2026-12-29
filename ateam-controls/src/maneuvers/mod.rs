@@ -7,6 +7,24 @@
 // The maneuver commands are passed as plain values.
 #![allow(clippy::too_many_arguments)]
 
+/// Time without a command before the robot brakes to rest and turns its motors off (s).
+pub const COMMAND_TIMEOUT_S: f32 = 0.5;
+
+/// Maneuver selection parameters.
+#[derive(Clone, Copy, Debug)]
+pub struct ManeuverParams {
+    /// Time without a command before the caller reports no command (s).
+    pub command_timeout_s: f32,
+}
+
+impl Default for ManeuverParams {
+    fn default() -> Self {
+        Self {
+            command_timeout_s: COMMAND_TIMEOUT_S,
+        }
+    }
+}
+
 pub mod brake;
 pub mod global_acceleration;
 pub mod global_acceleration_open_loop;
@@ -105,7 +123,7 @@ impl ActiveManeuver {
             return self.enter(ctx, Self::Off);
         }
         if let Self::BrakeToRest(b) = self {
-            if b.at_rest(&ctx.params) {
+            if b.at_rest(&ctx.params.brake) {
                 self.enter(ctx, Self::Off);
             }
             return;
@@ -118,7 +136,7 @@ impl ActiveManeuver {
         }
         if brake {
             if !matches!(self, Self::HoldBrake(_)) {
-                let b = BrakeManeuver::new(&ctx.params);
+                let b = BrakeManeuver::new(&ctx.params.brake);
                 self.enter(ctx, Self::HoldBrake(b));
             }
             return;
@@ -139,7 +157,7 @@ impl ActiveManeuver {
 
     /// Brake to rest from any state (e.g. after a maneuver error), then `Off`.
     pub fn enter_brake_to_rest(&mut self, ctx: &mut ControlContext) {
-        let b = BrakeManeuver::new(&ctx.params);
+        let b = BrakeManeuver::new(&ctx.params.brake);
         self.enter(ctx, Self::BrakeToRest(b));
     }
 
