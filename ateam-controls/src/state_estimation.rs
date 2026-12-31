@@ -68,7 +68,9 @@ pub const DEFAULT_EKF_Q: SMatrix<f32, EKF_STATE_LEN, EKF_STATE_LEN> =
         0.,
         EKF_PROC_VAR_MPS,
     );
-pub const DEFAULT_EKF_CORR_COEF: f32 = 1.0;
+// A constant input error b (e.g. gravity on a tilted field) offsets the dead-reckoned
+// position by b * (delay * (1 + coef))^2.
+pub const DEFAULT_EKF_CORR_COEF: f32 = 0.25;
 
 pub const DEFAULT_VISION_BUFF_LEN: usize = 256;
 // DEFAULT_VISION_ACCEPT_VARIANCE_M2 and DEFAULT_VISION_SEED_SAMPLES control the
@@ -85,7 +87,9 @@ pub const DEFAULT_VISION_SEED_SAMPLES: usize = 20;
 // old measurements.
 // Includes the camera pipeline before the vision host stamps the capture time.
 pub const DEFAULT_VISION_MIN_LATENCY_US: u64 = 56_000; // 56 ms
-pub const DEFAULT_VISION_MAX_AGE_ACCEPTANCE_US: u64 = 130_000; // 130 ms
+// Also the EKF delay. Shorter reduces the dead reckoning error but drops late vision
+// samples: ~2% at 100 ms, 5% at 90 ms, 18% at 80 ms.
+pub const DEFAULT_VISION_MAX_AGE_ACCEPTANCE_US: u64 = 100_000; // 100 ms
 // Timeout to consider vision as "inactive". This may stop the robot if the
 // active control mode requires absolute vision positioning.
 pub const DEFAULT_VISION_INACTIVE_THRESHOLD_US: u64 = 500_000; // 500 ms
@@ -1159,7 +1163,7 @@ pub struct StateEstimator<const L: usize, const K: usize> {
     pub params: StateEstimatorParams,
     /// Accelerometer [x, y] bias, learned at standstill and removed from the EKF input.
     /// Unremoved, the dead reckoning from the EKF horizon to now integrates it into a
-    /// standing velocity and position offset (0.05 m/s^2 gave ~16 mm/s and ~4 mm).
+    /// standing velocity and position offset.
     accel_bias: SVector<f32, 2>,
     /// IMU input fed to the EKF on the last tick: [acc_x_mps2, acc_y_mps2, gyro_w_radps]
     /// with the learned accelerometer bias removed.
