@@ -1,14 +1,30 @@
 [project]
 name = "controls"
 version = "0.0.0"
-description = "Python dependencies for the A-Team controls analysis tooling"
+description = "A-Team controls analysis: the ateam_controls_analysis package and the analysis tooling's dependencies"
 requires-python = ">=3.10"
 dependencies = [
     "matplotlib",
+    # Jazzy's Ubuntu numpy is 1.26 and software installs this package there:
+    # no numpy 2 only APIs in ateam_controls_analysis
     "numpy",
     "scipy",
     "pyyaml",
 ]
 
+[dependency-groups]
+dev = ["pytest"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["python"]
+include = ["ateam_controls_analysis*"]
+
+[tool.pytest.ini_options]
+testpaths = ["python/tests"]
+
 [tool.uv]
-package = false
+package = true
