@@ -1,4 +1,4 @@
-//! C bindings for ateam-controls (see include/ateam_controls/ateam_controls.h).
+//! C bindings for ateam-controls.
 //!
 //! # Safety
 //!
@@ -8,12 +8,16 @@
 //! freed at most once with the matching `*_free` function.
 #![allow(clippy::missing_safety_doc)]
 
-use ateam_controls::bangbang_trajectory::*;
+mod controller;
+
 use ateam_controls::ctypes::*;
-use ateam_controls::linear_trajectory::*;
-use ateam_controls::pivot_trajectory::*;
 use ateam_controls::robot_model::*;
-use ateam_controls::trajectory::*;
+use ateam_controls::trajectory::Trajectory;
+use ateam_controls::trajectory::acceleration::*;
+use ateam_controls::trajectory::line::*;
+use ateam_controls::trajectory::pivot::*;
+use ateam_controls::trajectory::position::*;
+use ateam_controls::trajectory::velocity::*;
 
 // ============================================================================
 // Default parameter constructors
@@ -522,6 +526,104 @@ pub unsafe extern "C" fn ateam_controls_linear_traj_tick(traj: *mut LinearTrajec
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ateam_controls_linear_traj_sample(
     traj: LinearTrajectory,
+    state_out: *mut Vector6C,
+    accel_out: *mut Vector3C,
+) {
+    unsafe {
+        let (state, accel) = traj.sample();
+        *state_out = state.into();
+        *accel_out = accel.into();
+    }
+}
+
+// ============================================================================
+// Velocity ramp trajectory
+// ============================================================================
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ateam_controls_velocity_ramp_new(
+    init_state: Vector6C,
+    body_heading: f32,
+    frame: VelocityFrame,
+    target: Vector3C,
+    max_accel_linear: f32,
+    max_accel_angular: f32,
+    dt: f32,
+) -> VelocityRamp {
+    VelocityRamp::new(
+        init_state.into(),
+        body_heading,
+        frame,
+        target.into(),
+        max_accel_linear,
+        max_accel_angular,
+        dt,
+    )
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ateam_controls_velocity_ramp_set_body_heading(
+    traj: *mut VelocityRamp,
+    theta: f32,
+) {
+    unsafe {
+        (*traj).set_body_heading(theta);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ateam_controls_velocity_ramp_tick(traj: *mut VelocityRamp, dt: f32) {
+    unsafe {
+        (*traj).tick(dt);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ateam_controls_velocity_ramp_sample(
+    traj: VelocityRamp,
+    state_out: *mut Vector6C,
+    accel_out: *mut Vector3C,
+) {
+    unsafe {
+        let (state, accel) = traj.sample();
+        *state_out = state.into();
+        *accel_out = accel.into();
+    }
+}
+
+// ============================================================================
+// Acceleration trajectory
+// ============================================================================
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ateam_controls_accel_traj_new(
+    init_state: Vector6C,
+    accel: Vector3C,
+    frame: AccelFrame,
+) -> AccelTrajectory {
+    AccelTrajectory::new(init_state.into(), accel.into(), frame)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ateam_controls_accel_traj_set_body_heading(
+    traj: *mut AccelTrajectory,
+    theta: f32,
+) {
+    unsafe {
+        (*traj).set_body_heading(theta);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ateam_controls_accel_traj_tick(traj: *mut AccelTrajectory, dt: f32) {
+    unsafe {
+        (*traj).tick(dt);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ateam_controls_accel_traj_sample(
+    traj: AccelTrajectory,
     state_out: *mut Vector6C,
     accel_out: *mut Vector3C,
 ) {

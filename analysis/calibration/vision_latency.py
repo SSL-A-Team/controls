@@ -19,19 +19,17 @@ from __future__ import annotations
 
 import argparse
 import os
-import re
 import sys
 
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(__file__))
-from common import CONTROLS_ROOT, M, R, add_common_args, load, record_during, test_cmd, wheels  # noqa: E402
+from common import M, R, add_common_args, firmware_constant, load, record_during, test_cmd, wheels  # noqa: E402
 
 
-def firmware_default(name):
-    src = (CONTROLS_ROOT / "ateam-controls/src/defaults.rs").read_text()
-    m = re.search(rf"{name}: u64 = ([\d_]+)", src)
-    return int(m.group(1).replace("_", "")) / 1000.0 if m else None
+def firmware_default_ms(name):
+    """A microsecond firmware constant in milliseconds."""
+    return firmware_constant(name) / 1000.0
 
 
 def fit_shift(t, rate, tc, vth, moving):
@@ -52,9 +50,9 @@ def fit_shift(t, rate, tc, vth, moving):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     add_common_args(ap)
-    ap.add_argument("--min-latency-ms", type=float, default=firmware_default("DEFAULT_VISION_MIN_LATENCY_US"),
-                    help="DEFAULT_VISION_MIN_LATENCY_US the robot is running (default: defaults.rs)")
-    ap.add_argument("--ekf-delay-ms", type=float, default=firmware_default("DEFAULT_VISION_MAX_AGE_ACCEPTANCE_US"),
+    ap.add_argument("--min-latency-ms", type=float, default=firmware_default_ms("DEFAULT_VISION_MIN_LATENCY_US"),
+                    help="DEFAULT_VISION_MIN_LATENCY_US the robot is running (default: the compiled value)")
+    ap.add_argument("--ekf-delay-ms", type=float, default=firmware_default_ms("DEFAULT_VISION_MAX_AGE_ACCEPTANCE_US"),
                     help="EKF delay = DEFAULT_VISION_MAX_AGE_ACCEPTANCE_US the robot is running")
     ap.add_argument("--w", type=float, default=1.8, help="peak rotation rate (rad/s)")
     ap.add_argument("--no-run", action="store_true", help="analyze an existing --out recording")

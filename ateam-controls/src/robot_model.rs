@@ -2,6 +2,24 @@ use crate::{ControlsError, z_rotation_mat};
 use libm::{cosf, sinf};
 use nalgebra::{SMatrix, SVector};
 
+// Robot physical parameters
+pub const DEFAULT_PHYS_ALPHA: f32 = core::f32::consts::PI / 6.0; // 30 deg, front wheel angle
+pub const DEFAULT_PHYS_BETA: f32 = core::f32::consts::PI / 4.0; // 45 deg, back wheel angle
+pub const DEFAULT_PHYS_L: f32 = 0.0814; // m, wheel distance to center
+pub const DEFAULT_PHYS_R: f32 = 0.030; // m, wheel radius
+pub const DEFAULT_PHYS_MASS: f32 = 2.7; // kg
+pub const DEFAULT_PHYS_IZ: f32 = 0.008; // kg*m^2, moment of inertia
+pub const DEFAULT_PHYS_MOTOR_TORQUE_CONSTANT: f32 = 0.0335; // N*m/A
+// Friction / output efficiency model. Linear terms are for sideways (local y) motion and
+// scaled by the friction direction factor otherwise. Coulomb terms are
+// efficiency * motor-side friction.
+pub const DEFAULT_PHYS_COULOMB_XY: f32 = 3.97; // N
+pub const DEFAULT_PHYS_VISCOUS_XY: f32 = 0.0; // N/(m/s)
+pub const DEFAULT_PHYS_COULOMB_W: f32 = 0.097; // N*m
+pub const DEFAULT_PHYS_VISCOUS_W: f32 = 0.0; // N*m/(rad/s)
+pub const DEFAULT_PHYS_EFFICIENCY_XY: f32 = 0.72;
+pub const DEFAULT_PHYS_EFFICIENCY_W: f32 = 0.72;
+
 /// Commanded linear speed (m/s) above which the full linear friction compensation is
 /// applied; at or below it the linear compensation is off.
 pub const FRICTION_XY_MIN_SPEED_MPS: f32 = 0.01;
@@ -56,7 +74,6 @@ pub struct RobotPhysicalParams {
 
 impl Default for RobotPhysicalParams {
     fn default() -> Self {
-        use crate::defaults::*;
         Self {
             alpha_rad: DEFAULT_PHYS_ALPHA,
             beta_rad: DEFAULT_PHYS_BETA,
