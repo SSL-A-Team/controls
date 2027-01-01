@@ -2,7 +2,7 @@
 
 use super::context::ControlContext;
 use super::{ImuSample, MotorMode, WheelSetpoints, control_update};
-use crate::maneuver::{ActiveManeuver, Request};
+use crate::maneuver::{ActiveManeuver, BrakeCause, Request};
 use crate::state_estimation::VisionSample;
 use crate::{ControlsError, Vector4f};
 
@@ -25,6 +25,7 @@ pub struct BodyController {
     last_command: Option<ControlCommand>,
     ticks_since_command: u32,
     commanded: bool,
+    waiting_for_vision: bool,
 }
 
 impl BodyController {
@@ -35,6 +36,7 @@ impl BodyController {
             last_command: None,
             ticks_since_command: 0,
             commanded: false,
+            waiting_for_vision: false,
         }
     }
 
@@ -59,6 +61,12 @@ impl BodyController {
     /// The last tick ran on a command (one was received and had not timed out).
     pub fn commanded(&self) -> bool {
         self.commanded
+    }
+
+    /// The last tick kept the motors off because the commanded maneuver requires vision
+    /// and there is none.
+    pub fn waiting_for_vision(&self) -> bool {
+        self.waiting_for_vision
     }
 
     /// Run one control tick. `external_stop` turns the motors off regardless of the
@@ -86,7 +94,12 @@ impl BodyController {
         } else {
             command.map(|c| c.request)
         };
-        let Self { ctx, maneuver, .. } = self;
+        let Self {
+            ctx,
+            maneuver,
+            waiting_for_vision,
+            ..
+        } = self;
         ctx.hard_limits.linear_speed = command
             .filter(|c| c.stop_state)
             .map(|_| ctx.params.tracking.stop_state_linear_speed_limit);
@@ -109,12 +122,15 @@ impl BodyController {
             setpoints.mode = MotorMode::Current;
         }
         ctx.output.setpoints = setpoints;
+        *waiting_for_vision = matches!(maneuver, ActiveManeuver::Off)
+            && matches!(request, Some(Request::Run(c)) if c.requires_vision())
+            && !ctx.state_estimator.vision_active();
         (setpoints, error)
     }
 }
 
 fn brake_to_rest(ctx: &mut ControlContext, maneuver: &mut ActiveManeuver) -> WheelSetpoints {
-    maneuver.enter_brake_to_rest(ctx);
+    maneuver.enter_brake_to_rest(ctx, BrakeCause::Error);
     maneuver.update(ctx).unwrap_or(WheelSetpoints::OFF)
 }
 
@@ -189,7 +205,7 @@ mod tests {
         let (out, err) = r.tick(false);
         assert!(!r.c.commanded());
         assert!(err.is_none());
-        assert!(matches!(r.c.maneuver, ActiveManeuver::BrakeToRest(_)));
+        assert!(matches!(r.c.maneuver, ActiveManeuver::BrakeToRest { .. }));
         assert!(out.current.x < 0.0);
     }
 
@@ -201,7 +217,7 @@ mod tests {
         r.c.clear_command();
         r.tick(false);
         assert!(!r.c.commanded());
-        assert!(matches!(r.c.maneuver, ActiveManeuver::BrakeToRest(_)));
+        assert!(matches!(r.c.maneuver, ActiveManeuver::BrakeToRest { .. }));
     }
 
     #[test]
@@ -217,7 +233,8 @@ mod tests {
             assert!(matches!(r.c.maneuver, ActiveManeuver::Off));
         }
         // Past the timeout the maneuver is still cleared rather than braked to rest.
-        r.c.maneuver.enter_brake_to_rest(&mut r.c.ctx);
+        r.c.maneuver
+            .enter_brake_to_rest(&mut r.c.ctx, BrakeCause::NoCommand);
         r.tick(false);
         assert!(matches!(r.c.maneuver, ActiveManeuver::Off));
 
@@ -233,6 +250,29 @@ mod tests {
         r.tick(false);
         assert_eq!(r.tick(true).0, WheelSetpoints::OFF);
         assert!(matches!(r.c.maneuver, ActiveManeuver::Off));
+    }
+
+    #[test]
+    fn waits_for_vision_only_when_the_command_requires_it() {
+        let position = ControlCommand {
+            request: Request::Run(Command::Position {
+                target: Vector3f::new(0.5, 0.0, 0.0),
+                limits: Default::default(),
+            }),
+            ..velocity(2.0)
+        };
+        let mut r = Runner::new();
+        r.tick(false);
+        assert!(!r.c.waiting_for_vision());
+        r.c.receive(position);
+        assert_eq!(r.tick(false).0, WheelSetpoints::OFF);
+        assert!(r.c.waiting_for_vision());
+        // stopped for another reason
+        r.tick(true);
+        assert!(!r.c.waiting_for_vision());
+        r.c.receive(velocity(2.0));
+        r.tick(false);
+        assert!(!r.c.waiting_for_vision());
     }
 
     #[test]
@@ -293,7 +333,13 @@ mod tests {
         });
         let (out, err) = r.tick(false);
         assert!(err.is_some());
-        assert!(matches!(r.c.maneuver, ActiveManeuver::BrakeToRest(_)));
+        assert!(matches!(
+            r.c.maneuver,
+            ActiveManeuver::BrakeToRest {
+                cause: BrakeCause::Error,
+                ..
+            }
+        ));
         assert!(out.current.x < 0.0);
         assert_eq!(r.c.ctx.output.setpoints, out);
     }

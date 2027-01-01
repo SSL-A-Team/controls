@@ -348,7 +348,7 @@ pub unsafe extern "C" fn ateam_controls_body_controller_maneuver_state(
     match unsafe { &*controller }.maneuver {
         ActiveManeuver::Off => ManeuverStateC::Off,
         ActiveManeuver::HoldBrake(_) => ManeuverStateC::HoldBrake,
-        ActiveManeuver::BrakeToRest(_) => ManeuverStateC::BrakeToRest,
+        ActiveManeuver::BrakeToRest { .. } => ManeuverStateC::BrakeToRest,
         ActiveManeuver::Commanded { .. } => ManeuverStateC::Commanded,
     }
 }

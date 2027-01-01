@@ -184,6 +184,19 @@ impl CommandedManeuver {
     }
 }
 
+/// Why the robot brakes to rest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrakeCause {
+    /// No command was received or it timed out.
+    NoCommand,
+    /// The commanded maneuver requires vision and it was lost.
+    VisionLost,
+    /// The robot got too far from the trajectory.
+    TrackingDiverged,
+    /// The controller or the maneuver returned an error.
+    Error,
+}
+
 /// The running maneuver. Starts in `Off`, the state before any command.
 #[derive(Default)]
 pub enum ActiveManeuver {
@@ -193,7 +206,10 @@ pub enum ActiveManeuver {
     /// Brake while requested (emergency stop, halt).
     HoldBrake(BrakeManeuver),
     /// Brake until the wheels are at rest, then `Off`.
-    BrakeToRest(BrakeManeuver),
+    BrakeToRest {
+        brake: BrakeManeuver,
+        cause: BrakeCause,
+    },
     /// A commanded maneuver with its command and whether the command changed this tick.
     Commanded {
         command: Command,
@@ -215,9 +231,9 @@ impl ActiveManeuver {
     pub fn select(&mut self, ctx: &mut ControlContext, request: Option<&Request>) {
         let command = match request {
             Some(Request::Off) => return self.enter(ctx, Self::Off),
-            _ if matches!(self, Self::BrakeToRest(_)) => {
-                if let Self::BrakeToRest(b) = self
-                    && b.at_rest(&ctx.params.brake)
+            _ if matches!(self, Self::BrakeToRest { .. }) => {
+                if let Self::BrakeToRest { brake, .. } = self
+                    && brake.at_rest(&ctx.params.brake)
                 {
                     self.enter(ctx, Self::Off);
                 }
@@ -225,7 +241,7 @@ impl ActiveManeuver {
             }
             None => {
                 if !matches!(self, Self::Off) {
-                    self.enter_brake_to_rest(ctx);
+                    self.enter_brake_to_rest(ctx, BrakeCause::NoCommand);
                 }
                 return;
             }
@@ -245,16 +261,19 @@ impl ActiveManeuver {
                 replan,
                 ..
             } if discriminant(last) == discriminant(&command) => {
-                if !vision_ok || tracking::diverged(ctx) {
-                    log_warn!("braking to rest: vision lost or tracking diverged");
-                    self.enter_brake_to_rest(ctx);
+                if !vision_ok {
+                    log_warn!("vision lost - braking to rest");
+                    self.enter_brake_to_rest(ctx, BrakeCause::VisionLost);
+                } else if tracking::diverged(ctx) {
+                    log_warn!("tracking diverged - braking to rest");
+                    self.enter_brake_to_rest(ctx, BrakeCause::TrackingDiverged);
                 } else {
                     *replan = *last != command;
                     *last = command;
                 }
             }
             Self::Off if !vision_ok => {}
-            _ if !vision_ok => self.enter_brake_to_rest(ctx),
+            _ if !vision_ok => self.enter_brake_to_rest(ctx, BrakeCause::VisionLost),
             _ => self.enter(
                 ctx,
                 Self::Commanded {
@@ -267,9 +286,9 @@ impl ActiveManeuver {
     }
 
     /// Brake to rest from any state (e.g. after a maneuver error), then `Off`.
-    pub fn enter_brake_to_rest(&mut self, ctx: &mut ControlContext) {
-        let b = BrakeManeuver::new(&ctx.params.brake);
-        self.enter(ctx, Self::BrakeToRest(b));
+    pub fn enter_brake_to_rest(&mut self, ctx: &mut ControlContext, cause: BrakeCause) {
+        let brake = BrakeManeuver::new(&ctx.params.brake);
+        self.enter(ctx, Self::BrakeToRest { brake, cause });
     }
 
     fn enter(&mut self, ctx: &mut ControlContext, next: Self) {
@@ -284,7 +303,7 @@ impl ActiveManeuver {
     pub fn update(&mut self, ctx: &mut ControlContext) -> Result<WheelSetpoints, ControlsError> {
         match self {
             Self::Off => Ok(WheelSetpoints::OFF),
-            Self::HoldBrake(b) | Self::BrakeToRest(b) => Ok(b.update(ctx)),
+            Self::HoldBrake(brake) | Self::BrakeToRest { brake, .. } => Ok(brake.update(ctx)),
             Self::Commanded {
                 command,
                 replan,
@@ -367,28 +386,58 @@ mod tests {
         tick(&mut active, &mut ctx, velocity(0.5));
         ctx.estimate.wheel_vel = Vector4f::from_element(200.0);
         let out = tick(&mut active, &mut ctx, None);
-        assert!(matches!(active, ActiveManeuver::BrakeToRest(_)));
+        assert!(matches!(active, ActiveManeuver::BrakeToRest { .. }));
         assert_eq!(out.mode, MotorMode::VelocityCurrent);
         assert_eq!(out.vel, Vector4f::zeros());
         assert!(out.current.iter().all(|c| *c < 0.0));
         // Commands back mid-brake: the brake finishes first.
         tick(&mut active, &mut ctx, velocity(0.5));
-        assert!(matches!(active, ActiveManeuver::BrakeToRest(_)));
+        assert!(matches!(active, ActiveManeuver::BrakeToRest { .. }));
         // The wheels dip when the brake starts, then roll again.
         for wheel_vel in [0.0, 8.0] {
             ctx.estimate.wheel_vel = Vector4f::from_element(wheel_vel);
             for _ in 0..10 {
                 tick(&mut active, &mut ctx, None);
-                assert!(matches!(active, ActiveManeuver::BrakeToRest(_)));
+                assert!(matches!(active, ActiveManeuver::BrakeToRest { .. }));
             }
         }
         ctx.estimate.wheel_vel = Vector4f::zeros();
         for _ in 0..ctx.params.brake.rest_ticks {
             tick(&mut active, &mut ctx, None);
-            assert!(matches!(active, ActiveManeuver::BrakeToRest(_)));
+            assert!(matches!(active, ActiveManeuver::BrakeToRest { .. }));
         }
         tick(&mut active, &mut ctx, None);
         assert!(matches!(active, ActiveManeuver::Off));
+    }
+
+    fn brake_cause(active: &ActiveManeuver) -> Option<BrakeCause> {
+        match active {
+            ActiveManeuver::BrakeToRest { cause, .. } => Some(*cause),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn braking_to_rest_reports_its_cause() {
+        let mut ctx = ControlContext::new(0.001);
+
+        let mut active = ActiveManeuver::default();
+        tick(&mut active, &mut ctx, velocity(0.5));
+        tick(&mut active, &mut ctx, None);
+        assert_eq!(brake_cause(&active), Some(BrakeCause::NoCommand));
+
+        let mut active = ActiveManeuver::default();
+        tick(&mut active, &mut ctx, velocity(0.5));
+        tick(&mut active, &mut ctx, position());
+        assert_eq!(brake_cause(&active), Some(BrakeCause::VisionLost));
+
+        let mut active = ActiveManeuver::default();
+        tick(&mut active, &mut ctx, velocity(0.5));
+        // as in the maneuvers that track a position
+        ctx.tracking.open_loop = false;
+        ctx.estimate.state.x = 10.0;
+        tick(&mut active, &mut ctx, velocity(0.5));
+        assert_eq!(brake_cause(&active), Some(BrakeCause::TrackingDiverged));
     }
 
     #[test]
