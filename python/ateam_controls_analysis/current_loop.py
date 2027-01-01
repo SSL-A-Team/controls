@@ -172,9 +172,3 @@ def gains_from(kp_v_per_a: float, pi_zero_hz: float, filter_len: int, model: Mod
         anti_jitter_ma=anti_jitter_ma,
         filter_len=filter_len,
     ))
-
-
-def quantization_pct(requested: float, raw_value: float) -> float:
-    if requested == 0:
-        return 0.0
-    return 100.0 * (raw_value / requested - 1)
