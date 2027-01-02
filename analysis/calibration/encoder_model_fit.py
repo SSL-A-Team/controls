@@ -1,5 +1,4 @@
-"""Per-robot: encoder (wheel velocity response) model K, T (ENC_MODEL_K / ENC_MODEL_T in
-control-board/src/motion/params/controller_params.rs).
+"""Per-robot: encoder (wheel velocity response) model K, T (ENC_MODEL_K / ENC_MODEL_T).
 
 The firmware models the measured local velocity per axis as a first-order lag of the
 compensated command u: dv/dt = (K u - v) / (T |u| + 1 ms). Here u is recovered from

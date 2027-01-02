@@ -1,4 +1,4 @@
-"""IMU at rest: gyro bias, noise and heading drift (CONTROLS_TEST_PLAN 1.1).
+"""IMU at rest: gyro bias, noise and heading drift.
 
 Records extended telemetry with the robot still (motors off, no commands) and reports
 gyro mean / std, the heading drift integrating the gyro alone, and the slope and

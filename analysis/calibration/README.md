@@ -1,9 +1,5 @@
 # Calibration routines
 
-For the full step-by-step setup of a new robot or vision setup (flashing, checks,
-these calibrations, acceptance, reference values) see `ROBOT_BRINGUP.md` in the
-firmware repo root. This file details the scripts.
-
 Each script drives the robot through tether-safe test moves (the `ros_scripts` tests
 and their safety monitor), records telemetry, and prints the value to use.
 To roll out a value, set the firmware constant listed below and flash **all** robots.
@@ -12,10 +8,10 @@ to compare them before you commit a number.
 
 | Value | Scope | Script | Firmware constant | Current |
 |---|---|---|---|---|
-| Vision latency (camera exposure -> robot) | field setup | `vision_latency.py` | `DEFAULT_VISION_MIN_LATENCY_US` (`ateam-controls/src/defaults.rs`) | 56 ms |
-| Vision measurement noise (EKF R) | field setup | `vision_noise.py` | `DEFAULT_EKF_VISION_VAR_M`, `DEFAULT_EKF_VISION_VAR_RAD` (std squared, `defaults.rs`) | 10 mm, 0.01 rad |
-| Linear output efficiency, Coulomb friction | robot | `efficiency_friction.py` | `DEFAULT_PHYS_EFFICIENCY_XY`, `DEFAULT_PHYS_COULOMB_XY` (`defaults.rs`) | 0.72, 3.97 N (robot 2, Dec 2: fit 0.90 / 3.97 N; 0.72 tracked best in A/B) |
-| Encoder (wheel velocity response) model | robot | `encoder_model_fit.py` | `ENC_MODEL_K`, `ENC_MODEL_T` (`control-board/src/motion/params/controller_params.rs`) | K 1.0 / 0.95, T 0.05 / 0.095 s per m/s (untuned starting point) |
+| Vision latency (camera exposure -> robot) | field setup | `vision_latency.py` | `DEFAULT_VISION_MIN_LATENCY_US` | 56 ms |
+| Vision measurement noise (EKF R) | field setup | `vision_noise.py` | `DEFAULT_EKF_VISION_VAR_M`, `DEFAULT_EKF_VISION_VAR_RAD` (std squared) | 10 mm, 0.01 rad |
+| Linear output efficiency, Coulomb friction | robot | `efficiency_friction.py` | `DEFAULT_PHYS_EFFICIENCY_XY`, `DEFAULT_PHYS_COULOMB_XY` | 0.72, 3.97 N (robot 2, Dec 2: fit 0.90 / 3.97 N; 0.72 tracked best in A/B) |
+| Encoder (wheel velocity response) model | robot | `encoder_model_fit.py` | `ENC_MODEL_K`, `ENC_MODEL_T` | K 1.0 / 0.95, T 0.05 / 0.095 s per m/s (untuned starting point) |
 
 Checks (no value to set):
 
@@ -32,7 +28,7 @@ Not calibrated by these scripts:
 - **IMU bias** (gyro/accel offsets): stored on each robot in flash. Hold ENTER while
   powering on (robot upright and still) to calibrate; hold BACK to erase.
 - **Accelerometer bias drift**: learned automatically at standstill by the state estimator.
-- Mass, inertia, wheel geometry, motor constant: nominal values in `defaults.rs`.
+- Mass, inertia, wheel geometry, motor constant: nominal `DEFAULT_PHYS_*` values.
 
 ## Setup
 
@@ -75,7 +71,7 @@ python3 analysis/calibration/vision_latency.py --home=0,0,3.14 --heading-ref 3.1
 
 Two fast ±70° rotations. The script compares vision heading with gyro- and
 encoder-integrated heading and prints the shift between them (it reads the firmware's
-current latency and EKF delay from `defaults.rs`; pass `--min-latency-ms` /
+compiled latency and EKF delay; pass `--min-latency-ms` /
 `--ekf-delay-ms` if the robot runs something else). Within ±3 ms is already right.
 Otherwise set `DEFAULT_VISION_MIN_LATENCY_US` to the recommendation, check the
 printed max age stays below `DEFAULT_VISION_MAX_AGE_ACCEPTANCE_US` (and
@@ -95,7 +91,7 @@ Prints vision noise at rest, then for each R (the vision std of radio parameter
 Choose the largest R whose moving error is close to the best: smaller R trusts vision
 more, which hurts with noisy or multi-camera vision. The at-rest error should be about 1 mm with a near-zero
 mean offset; a constant offset points at a bias, not R. Set the two variances
-(std squared) in `defaults.rs`.
+(std squared).
 
 ### 3. Efficiency and friction (robot)
 

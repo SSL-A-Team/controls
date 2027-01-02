@@ -4,6 +4,7 @@ the ros_scripts motion tests, load recordings, robot geometry."""
 from __future__ import annotations
 
 import math
+import re
 import subprocess
 import sys
 import time
@@ -14,12 +15,22 @@ import numpy as np
 ROS_SCRIPTS = Path(__file__).resolve().parents[1] / "ros_scripts"
 CONTROLS_ROOT = ROS_SCRIPTS.parents[1]  # the tests save to analysis/data/... relative to here
 
-# Robot geometry (ateam-controls defaults.rs): wheel angles, wheel distance, wheel radius
+# Robot geometry: wheel angles, wheel distance, wheel radius
 ALPHA, BETA, L, R = math.pi / 6, math.pi / 4, 0.0814, 0.030
 # Wheel forces -> local [Fx, Fy, Tz]; M.T / R maps a local velocity to wheel speeds (rad/s)
 M = np.array([[-math.cos(ALPHA), -math.cos(BETA), math.cos(BETA), math.cos(ALPHA)],
               [math.sin(ALPHA), -math.sin(BETA), -math.sin(BETA), math.sin(ALPHA)],
               [L, L, L, L]])
+
+
+def firmware_constant(name):
+    """Value of a numeric Rust constant, found by name in the controls library."""
+    pattern = re.compile(rf"\bconst {name}: \w+ = (-?[\d_.]+(?:e-?\d+)?);")
+    found = [m.group(1) for path in sorted((CONTROLS_ROOT / "ateam-controls/src").rglob("*.rs"))
+             for m in pattern.finditer(path.read_text())]
+    if len(found) != 1:
+        raise SystemExit(f"expected one plain numeric constant {name} in the controls library, found {len(found)}")
+    return float(found[0].replace("_", ""))
 
 
 def add_common_args(ap):
@@ -78,7 +89,7 @@ def load(path):
     return t, (lambda k: a[:, cols.index(k)])
 
 
-# Radio parameter ids and layouts (software-communication robot_parameters.h ParameterName)
+# Radio parameter ids and layouts
 FRICTION_MODEL = 3       # [coulomb_lin_n, coulomb_ang_nm, viscous_lin_n_per_mps, viscous_ang_nm_per_radps]
 EFFICIENCY = 4           # [lin_ratio, ang_ratio]
 EKF_MEASUREMENT_STD = 6  # [vision_lin_m, vision_ang_rad, zupt_mps]

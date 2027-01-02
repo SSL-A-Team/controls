@@ -10,10 +10,12 @@ else()
   set(IMPORTED_LIB_PATH ${RUST_TARGET_DIR}/debug/libateam_controls_c.a)
 endif()
 
-file(GLOB RUST_LIB_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/ateam-controls/src/*.rs)
-list(APPEND C_LIB_SOURCES
-  ${CMAKE_CURRENT_SOURCE_DIR}/ateam-controls-c/include/ateam_controls/ateam_controls.h
-  ${CMAKE_CURRENT_SOURCE_DIR}/ateam-controls-c/src/lib.rs
+file(GLOB_RECURSE RUST_LIB_SOURCES CONFIGURE_DEPENDS
+  ${CMAKE_CURRENT_SOURCE_DIR}/ateam-controls/src/*.rs
+)
+file(GLOB_RECURSE C_LIB_SOURCES CONFIGURE_DEPENDS
+  ${CMAKE_CURRENT_SOURCE_DIR}/ateam-controls-c/include/*.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/ateam-controls-c/src/*.rs
 )
 add_custom_command(
   OUTPUT ${IMPORTED_LIB_PATH}

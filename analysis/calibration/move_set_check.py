@@ -1,4 +1,4 @@
-"""Acceptance move set (CONTROLS_TEST_PLAN Phase 4): forward / sideways / diagonal+90
+"""Acceptance move set: forward / sideways / diagonal+90
 at --amax levels, tethered.
 
 Runs small_move_test for each (move, amax) with telemetry recorded alongside, and

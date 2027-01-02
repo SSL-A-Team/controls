@@ -1,8 +1,7 @@
 // Copyright 2026 A Team
 //
 // ExtendedTelemetry -> StageAnalysis: the controller stage signals the extended
-// telemetry can show, for the controller stage test plan (controls test plan,
-// CONTROLS_TEST_PLAN.md in the firmware repo). Stage numbers follow the plan:
+// telemetry can show:
 //
 //   S4   tracking error (reference - estimate) and the anti-jitter scales at the
 //        default thresholds (10 mm, 0.01 rad)
@@ -14,9 +13,7 @@
 //   S13  speed-loop share of the current (setpoint - FF), measured current,
 //        motor voltage command
 //
-// Stateless: one telemetry message in, one out. Constants mirror
-// ateam-controls/src/defaults.rs, control-board controller_params.rs and
-// motor-controller/bin/wheel-torque/motor_config.h.
+// Stateless: one telemetry message in, one out. Constants mirror the firmware defaults.
 
 import { MessageSchemaDescription } from "@foxglove/extension";
 

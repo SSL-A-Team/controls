@@ -1,7 +1,7 @@
 """Stage-by-stage check of a controller stage capture (1 kHz, `hf-capture-stages`).
 
 Every stage output in the capture is recomputed from the captured inputs of that
-stage with the Python mirror of the firmware (stage_model.py) and the residual is
+stage with the Python mirror of the firmware and the residual is
 compared with the capture quantization. A failing stage points at the stage whose
 implementation (or parameter) differs from the design.
 
@@ -167,7 +167,7 @@ def main():
               0.03 + 2e-3 * np.abs(ref_acc[ok, 2]), "rad/s^2", vmask=valid[ok])
 
     if args.mode in ("vel", "open"):
-        # run_vel_track / run_traj_open_loop: the reference rotated into the robot frame
+        # The reference rotated into the robot frame
         # at the estimated heading; vel adds VEL_K * (w_ref - w_est), and its angular
         # acceleration is the clamped reference rate difference (checked loosely).
         kv = 0.0 if args.mode == "open" or bp & sm.BYPASS["W_FB"] else args.fb_w[3]
@@ -182,15 +182,14 @@ def main():
         tol_a = 4e-3 + 2e-3 * np.abs(ref_acc[:, :2]).max(initial=0)
         check("S6/S7", "accel output xy (after rot comp) [m/s^2]", au[:, :2], acc_want[:, :2], tol_a, "m/s^2")
 
-    # S7: rotation compensation (stop-state speed limit not modeled: flag if active).
+    # S7: rotation compensation (linear speed limit not modeled: flag if active).
     vu_want = sm.clamp_vel(sm.rot_comp(vtrk, est_w, bp))
     check("S7", "vel_u = rot(-w dt/2) vel_track [m/s, rad/s]", vu, vu_want, 3e-3, "m/s")
 
     # S8: feed-forward split.
     want_ffa = np.zeros_like(au) if bp & sm.BYPASS["ACCEL_FF"] else model.ff_accel_part(au)
     # Friction direction comes from the tracking velocity without the angular rate
-    # feedback (ManeuverSetpoints::body_vel_ref), rotation-compensated and clamped like
-    # vel_u (body_controller.rs).
+    # feedback, rotation-compensated and clamped like vel_u.
     vfric = vtrk.copy()
     vfric[:, 2] -= d["rate_fb_w"]
     vref = sm.clamp_vel(sm.rot_comp(vfric, est_w, bp))
